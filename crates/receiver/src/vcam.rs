@@ -65,7 +65,7 @@ impl Outputs {
             match freecam_dshow::Camera::new(w, h, 0.0) {
                 Some(cam) => {
                     let mut placeholder = Vec::new();
-                    Frame::placeholder(w, h).to_bgr24_dib(&mut placeholder);
+                    Frame::placeholder(w, h).to_bgr24(&mut placeholder);
                     out.ds = Some(DsOut {
                         cam,
                         size: (w, h),
@@ -97,7 +97,7 @@ impl Outputs {
         // Converting to BGR costs a few ms per frame, so only while an app is watching.
         if let Some(ds) = self.ds.as_mut().filter(|d| d.cam.is_connected()) {
             // ponytail: scalar NV12->BGR; SIMD or a GPU path if CPU use matters at 1080p60.
-            f.scaled(ds.size.0, ds.size.1).to_bgr24_dib(&mut ds.bgr);
+            f.scaled(ds.size.0, ds.size.1).to_bgr24(&mut ds.bgr);
             ds.cam.send(&ds.bgr);
         }
     }

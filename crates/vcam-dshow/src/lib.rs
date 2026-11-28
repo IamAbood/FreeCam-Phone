@@ -42,7 +42,7 @@ impl Camera {
         unsafe { fc_is_connected(self.handle) }
     }
 
-    /// `bgr` must be a bottom-up BGR24 image of exactly width*height*3 bytes.
+    /// `bgr`: top-down BGR24 (softcam flips it into the DIB), exactly width*height*3 bytes.
     pub fn send(&mut self, bgr: &[u8]) {
         if bgr.len() != self.width * self.height * 3 {
             return;
