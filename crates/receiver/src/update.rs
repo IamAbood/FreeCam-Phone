@@ -1,5 +1,6 @@
-//! "Check for updates": only when the user clicks, asks GitHub for the newest
-//! release, downloads its installer and runs it silently. Uses the curl.exe
+//! Updates: checks GitHub's release list at startup and every 6 hours; when a
+//! newer version exists the UI shows an "Update now" button, which downloads
+//! the installer and runs it silently. Uses the curl.exe
 //! that ships with Windows 10 (1803+), so no HTTP client crate is needed.
 
 use crate::conn::{lock, Shared};
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 const RELEASES: &str = "https://api.github.com/repos/IamAbood/FreeCam-Phone/releases?per_page=5";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -16,35 +18,41 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Default)]
 pub enum Status {
+    /// Up to date, offline, or not checked yet: the UI shows nothing.
     #[default]
     Idle,
-    Checking,
-    UpToDate,
     Available {
         version: String,
         url: String,
     },
     Downloading,
-    Failed(String),
+    /// The update download/launch failed; the button stays so it can be retried.
+    Failed {
+        version: String,
+        url: String,
+        error: String,
+    },
 }
 
-pub fn check(shared: Arc<Shared>) {
-    *lock(&shared.update) = Status::Checking;
-    thread::spawn(move || {
-        let st = match curl(&["-sfL", RELEASES]) {
-            Ok(body) => match latest(&String::from_utf8_lossy(&body)) {
-                Some((v, url)) if newer(&v, VERSION) => Status::Available { version: v, url },
-                Some(_) => Status::UpToDate,
-                None => Status::Failed("no installer found in the latest release".into()),
-            },
-            Err(e) => Status::Failed(format!("{e:#}")),
-        };
-        *lock(&shared.update) = st;
-        shared.repaint();
+pub fn spawn(shared: Arc<Shared>) {
+    thread::spawn(move || loop {
+        let found = curl(&["-sfL", RELEASES])
+            .ok()
+            .and_then(|body| latest(&String::from_utf8_lossy(&body)))
+            .filter(|(v, _)| newer(v, VERSION));
+        if let Some((version, url)) = found {
+            let mut st = lock(&shared.update);
+            if matches!(*st, Status::Idle | Status::Available { .. }) {
+                *st = Status::Available { version, url };
+            }
+            drop(st);
+            shared.repaint();
+        }
+        thread::sleep(Duration::from_secs(6 * 3600));
     });
 }
 
-pub fn install(shared: Arc<Shared>, url: String) {
+pub fn install(shared: Arc<Shared>, version: String, url: String) {
     *lock(&shared.update) = Status::Downloading;
     shared.repaint();
     thread::spawn(move || {
@@ -63,7 +71,11 @@ pub fn install(shared: Arc<Shared>, url: String) {
             // ponytail: hard exit so the installer can replace the exe; it relaunches the app.
             Ok(()) => std::process::exit(0),
             Err(e) => {
-                *lock(&shared.update) = Status::Failed(format!("{e:#}"));
+                *lock(&shared.update) = Status::Failed {
+                    version,
+                    url,
+                    error: format!("{e:#}"),
+                };
                 shared.repaint();
             }
         }

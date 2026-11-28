@@ -97,6 +97,7 @@ impl App {
         let st = lock(&self.shared.state).clone();
         let connected = st.connected.is_some();
         ui.heading("FreeCam Phone");
+        self.update_banner(ui);
         ui.label(&st.status);
         if connected {
             ui.label(format!(
@@ -273,12 +274,12 @@ impl App {
                     ui.selectable_value(&mut s.audio_device, d.clone(), d);
                 }
             });
+        ui.weak(format!("Version {}", crate::update::VERSION));
         ui.horizontal(|ui| {
             ui.label("adb path");
             ui.text_edit_singleline(&mut s.adb_path)
                 .on_hover_text("Leave empty to auto-detect");
         });
-        self.update_ui(ui);
         if format!("{s:?}") == before {
             return;
         }
@@ -298,37 +299,41 @@ impl App {
         s.save();
     }
 
-    fn update_ui(&self, ui: &mut egui::Ui) {
+    /// "Update available" button; hidden unless a newer release exists.
+    fn update_banner(&self, ui: &mut egui::Ui) {
         use crate::update::{self, Status};
-        let sh = self.shared.clone();
-        ui.horizontal(|ui| match lock(&sh.update).clone() {
-            Status::Idle => {
-                if ui.button("Check for updates").clicked() {
-                    update::check(sh.clone());
-                }
-            }
-            Status::Checking => {
-                ui.label("Checking for updates…");
-            }
-            Status::UpToDate => {
-                ui.label(format!("Up to date ({})", update::VERSION));
-            }
-            Status::Available { version, url } => {
-                if ui.button(format!("Update to {version}")).clicked() {
-                    update::install(sh.clone(), url);
-                }
-            }
+        // Clone first: install() locks `update` again.
+        let status = lock(&self.shared.update).clone();
+        let (version, url, error) = match status {
+            Status::Idle => return,
             Status::Downloading => {
-                ui.label("Downloading update…");
+                ui.colored_label(
+                    Color32::LIGHT_GREEN,
+                    "Updating… FreeCam Phone will restart.",
+                );
+                ui.separator();
+                return;
             }
-            Status::Failed(e) => {
-                if ui.button("Retry update check").clicked() {
-                    update::check(sh.clone());
-                }
-                ui.weak(e);
-            }
-        });
-        ui.weak(format!("Version {}", update::VERSION));
+            Status::Available { version, url } => (version, url, None),
+            Status::Failed {
+                version,
+                url,
+                error,
+            } => (version, url, Some(error)),
+        };
+        let b = egui::Button::new(
+            egui::RichText::new(format!("Update available: {version} - Update now"))
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(Color32::from_rgb(30, 110, 230));
+        if ui.add(b).clicked() {
+            update::install(self.shared.clone(), version, url);
+        }
+        if let Some(e) = error {
+            ui.weak(format!("Update failed: {e}"));
+        }
+        ui.separator();
     }
 
     fn save(&self, f: impl FnOnce(&mut crate::settings::Settings)) {
