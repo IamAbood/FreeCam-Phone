@@ -19,28 +19,36 @@ impl Frame {
         }
     }
 
-    /// Nearest-neighbour resize. ponytail: nearest only; bilinear if quality complaints.
+    /// Nearest-neighbour resize that keeps the aspect ratio by centre-cropping
+    /// (a landscape frame into a portrait camera keeps its middle, and vice versa).
+    /// ponytail: nearest only; bilinear if quality complaints.
     pub fn scaled(&self, w: usize, h: usize) -> Frame {
         if (w, h) == (self.width, self.height) {
             return self.clone();
         }
+        let (sw, sh) = (self.width, self.height);
+        let (cw, ch) = if sw * h > w * sh {
+            (sh * w / h, sh)
+        } else {
+            (sw, sw * h / w)
+        };
+        let (x0, y0) = (((sw - cw) / 2) & !1, ((sh - ch) / 2) & !1);
         let mut out = Frame::new(w, h);
-        let xs: Vec<usize> = (0..w).map(|x| x * self.width / w).collect();
+        let xs: Vec<usize> = (0..w).map(|x| x0 + x * cw / w).collect();
         for y in 0..h {
-            let sy = y * self.height / h;
-            let src = &self.data[sy * self.width..];
+            let src = &self.data[(y0 + y * ch / h) * sw..];
             let dst = &mut out.data[y * w..(y + 1) * w];
             for (d, &sx) in dst.iter_mut().zip(&xs) {
                 *d = src[sx];
             }
         }
-        let (sw2, sh2, w2, h2) = (self.width / 2, self.height / 2, w / 2, h / 2);
-        let (suv, duv) = (self.width * self.height, w * h);
+        let (sw2, sh2, w2, h2) = (sw / 2, sh / 2, w / 2, h / 2);
+        let (suv, duv) = (sw * sh, w * h);
         for y in 0..h2 {
-            let sy = (y * sh2 / h2).min(sh2.saturating_sub(1));
+            let sy = (y0 / 2 + y * (ch / 2) / h2).min(sh2.saturating_sub(1));
             for x in 0..w2 {
-                let sx = (x * sw2 / w2).min(sw2.saturating_sub(1));
-                let s = suv + sy * self.width + sx * 2;
+                let sx = (x0 / 2 + x * (cw / 2) / w2).min(sw2.saturating_sub(1));
+                let s = suv + sy * sw + sx * 2;
                 let d = duv + y * w + x * 2;
                 out.data[d] = self.data[s];
                 out.data[d + 1] = self.data[s + 1];
@@ -213,7 +221,22 @@ mod tests {
     }
 
     #[test]
+    fn scale_crops_centre_when_aspect_differs() {
+        let mut f = Frame::new(8, 4);
+        for (i, px) in f.data[..32].iter_mut().enumerate() {
+            *px = (i % 8) as u8; // luma = column
+        }
+        let p = f.scaled(2, 4); // landscape -> portrait keeps the middle columns
+        assert_eq!(&p.data[..2], &[2, 3]);
+        assert_eq!(p.data.len(), 2 * 4 * 3 / 2);
+        let l = Frame::new(1080, 1920).scaled(1920, 1080);
+        assert_eq!(l.data.len(), 1920 * 1080 * 3 / 2);
+    }
+
+    #[test]
     fn placeholder_has_text() {
+        let v = Frame::placeholder(1080, 1920);
+        assert!(v.data[..1080 * 1920].contains(&235));
         let p = Frame::placeholder(1280, 720);
         assert!(p.data[..1280 * 720].contains(&235));
         let mut rgba = Vec::new();

@@ -62,7 +62,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(settings: Settings) -> Arc<Shared> {
-        let outputs = vcam::Outputs::new(settings.backend);
+        let outputs = vcam::Outputs::new(settings.backend, settings.portrait);
         Arc::new(Shared {
             state: Mutex::new(State {
                 enabled: true,

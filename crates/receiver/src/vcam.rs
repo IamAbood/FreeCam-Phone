@@ -10,9 +10,8 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-/// DirectShow output size; phone frames are scaled to it.
-const DS_W: usize = 1920;
-const DS_H: usize = 1080;
+/// DirectShow output size (landscape; swapped for a vertical camera).
+const DS_SIZE: (usize, usize) = (1920, 1080);
 
 pub struct Outputs {
     bus: Option<Writer>,
@@ -23,12 +22,14 @@ pub struct Outputs {
 
 struct DsOut {
     cam: freecam_dshow::Camera,
+    size: (usize, usize),
     bgr: Vec<u8>,
     placeholder: Vec<u8>,
 }
 
 impl Outputs {
-    pub fn new(backend: Backend) -> Outputs {
+    /// `portrait`: offer a vertical camera (1080x1920 etc.) instead of landscape.
+    pub fn new(backend: Backend, portrait: bool) -> Outputs {
         let mf_available = mf_create_fn().is_some();
         let (use_mf, use_ds) = match backend {
             Backend::Auto => (mf_available, !mf_available),
@@ -40,7 +41,10 @@ impl Outputs {
         let mut out = Outputs::none();
         if use_mf {
             match Writer::create() {
-                Ok(w) => out.bus = Some(w),
+                Ok(w) => {
+                    w.set_portrait(portrait);
+                    out.bus = Some(w);
+                }
                 Err(e) => status.push(format!("frame bus: {e}")),
             }
             match MfCamera::create() {
@@ -53,12 +57,18 @@ impl Outputs {
         }
         if use_ds {
             // fps 0: frames go out as they arrive (the phone paces them).
-            match freecam_dshow::Camera::new(DS_W, DS_H, 0.0) {
+            let (w, h) = if portrait {
+                (DS_SIZE.1, DS_SIZE.0)
+            } else {
+                DS_SIZE
+            };
+            match freecam_dshow::Camera::new(w, h, 0.0) {
                 Some(cam) => {
                     let mut placeholder = Vec::new();
-                    Frame::placeholder(DS_W, DS_H).to_bgr24_dib(&mut placeholder);
+                    Frame::placeholder(w, h).to_bgr24_dib(&mut placeholder);
                     out.ds = Some(DsOut {
                         cam,
+                        size: (w, h),
                         bgr: Vec::new(),
                         placeholder,
                     });
@@ -87,7 +97,7 @@ impl Outputs {
         // Converting to BGR costs a few ms per frame, so only while an app is watching.
         if let Some(ds) = self.ds.as_mut().filter(|d| d.cam.is_connected()) {
             // ponytail: scalar NV12->BGR; SIMD or a GPU path if CPU use matters at 1080p60.
-            f.scaled(DS_W, DS_H).to_bgr24_dib(&mut ds.bgr);
+            f.scaled(ds.size.0, ds.size.1).to_bgr24_dib(&mut ds.bgr);
             ds.cam.send(&ds.bgr);
         }
     }

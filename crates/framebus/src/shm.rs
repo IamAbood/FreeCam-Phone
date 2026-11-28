@@ -24,9 +24,9 @@ use windows::Win32::System::Threading::{
     CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
-pub const MAX_W: usize = 1920;
-pub const MAX_H: usize = 1080;
-const SLOT_BYTES: usize = MAX_W * MAX_H * 3 / 2;
+/// Largest frame in pixels: 1920x1080 or 1080x1920.
+pub const MAX_PIXELS: usize = 1920 * 1080;
+const SLOT_BYTES: usize = MAX_PIXELS * 3 / 2;
 const SLOTS: usize = 3;
 const MAGIC: u32 = u32::from_le_bytes(*b"FCFB");
 const NONE: u32 = u32::MAX;
@@ -51,6 +51,8 @@ struct Header {
     /// Frames published so far; slot seq = 2n while stable, 2n-1 while writing.
     counter: AtomicU64,
     slots: [SlotHeader; SLOTS],
+    /// 1 = the virtual camera should offer portrait formats.
+    portrait: AtomicU32,
 }
 
 const DATA_OFFSET: usize = 4096;
@@ -167,7 +169,7 @@ impl Writer {
     }
 
     pub fn publish(&self, f: &Frame) -> Result<(), Error> {
-        if f.width > MAX_W || f.height > MAX_H || f.data.len() > SLOT_BYTES {
+        if f.width * f.height > MAX_PIXELS || f.data.len() > SLOT_BYTES {
             return Err(Error::TooLarge(f.width, f.height));
         }
         let h = self.m.header();
@@ -195,6 +197,15 @@ impl Writer {
             let _ = SetEvent(self.m.event);
         }
         Ok(())
+    }
+}
+
+impl Writer {
+    pub fn set_portrait(&self, portrait: bool) {
+        self.m
+            .header()
+            .portrait
+            .store(portrait as u32, Ordering::Release);
     }
 }
 
@@ -248,6 +259,10 @@ impl Reader {
         Err(Error::NotFound)
     }
 
+    pub fn portrait(&self) -> bool {
+        self.m.header().portrait.load(Ordering::Acquire) == 1
+    }
+
     /// Waits up to `ms` for a new-frame signal.
     pub fn wait(&self, ms: u32) -> bool {
         if self.m.event.is_invalid() {
@@ -275,7 +290,7 @@ impl Reader {
                 s.height.load(Ordering::Relaxed) as usize,
             );
             let ts = s.timestamp_us.load(Ordering::Relaxed);
-            if w == 0 || ht == 0 || w > MAX_W || ht > MAX_H {
+            if w == 0 || ht == 0 || w * ht > MAX_PIXELS {
                 return None;
             }
             let mut data = vec![0u8; w * ht * 3 / 2];
@@ -328,6 +343,10 @@ mod tests {
         assert_eq!(got, g);
         assert_ne!(seq1, seq2);
         assert!(w.publish(&Frame::new(3840, 2160)).is_err());
+        w.publish(&Frame::new(1080, 1920)).unwrap();
+        assert!(!r.portrait());
+        w.set_portrait(true);
+        assert!(r.portrait());
         drop(w);
         assert!(r.latest(1_000_000).is_none());
     }

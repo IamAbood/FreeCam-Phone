@@ -242,6 +242,10 @@ impl App {
         let mut s = lock(&self.shared.settings).clone();
         let before = format!("{s:?}");
         ui.checkbox(&mut s.mirror, "Mirror video");
+        ui.checkbox(&mut s.portrait, "Vertical camera (portrait)")
+            .on_hover_text(
+                "Apps see a 1080x1920 camera. Reopen the camera in your app after changing this.",
+            );
         ui.checkbox(&mut s.start_with_windows, "Start with Windows");
         egui::ComboBox::from_label("Virtual camera")
             .selected_text(format!("{:?}", s.backend))
@@ -277,10 +281,10 @@ impl App {
             return;
         }
         let old = lock(&self.shared.settings).clone();
-        if s.backend != old.backend {
+        if s.backend != old.backend || s.portrait != old.portrait {
             // Drop the old outputs first so their names/devices are released.
             *lock(&self.shared.outputs) = vcam::Outputs::none();
-            *lock(&self.shared.outputs) = vcam::Outputs::new(s.backend);
+            *lock(&self.shared.outputs) = vcam::Outputs::new(s.backend, s.portrait);
         }
         if s.audio_device != old.audio_device {
             *lock(&self.shared.audio) = crate::audio::Sink::new(&s.audio_device);

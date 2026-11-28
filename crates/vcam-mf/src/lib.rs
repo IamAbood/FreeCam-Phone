@@ -22,6 +22,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 
 const CLSID: GUID = GUID::from_u128(0x6E92D7D5_85AD_48BC_8300_3942300A7E13);
+/// Landscape sizes; swapped when the receiver asks for a vertical camera.
 const SIZES: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (640, 480)];
 const FPS: u32 = 30;
 const FRAME_100NS: i64 = 10_000_000 / FPS as i64;
@@ -273,9 +274,13 @@ impl Source {
             )?;
             attrs.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1)?;
 
+            // Formats are fixed once an app opens the camera, so read the
+            // orientation now (the receiver's frame bus exists while it runs).
+            let portrait = Reader::open().is_ok_and(|r| r.portrait());
             let types: Vec<Option<IMFMediaType>> = SIZES
                 .iter()
-                .map(|&(w, h)| media_type(w, h).map(Some))
+                .map(|&(w, h)| if portrait { (h, w) } else { (w, h) })
+                .map(|(w, h)| media_type(w, h).map(Some))
                 .collect::<Result<_>>()?;
             let sd = MFCreateStreamDescriptor(0, &types)?;
             sd.GetMediaTypeHandler()?
@@ -670,8 +675,8 @@ mod tests {
                 windows::Win32::System::Com::COINIT_MULTITHREADED,
             );
             MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).unwrap();
-            let f: IClassFactory = Factory.into();
-            let act: IMFActivate = f.CreateInstance(None).unwrap();
+            let factory: IClassFactory = Factory.into();
+            let act: IMFActivate = factory.CreateInstance(None).unwrap();
             let src: IMFMediaSourceEx = act.ActivateObject().unwrap();
             let pd = src.CreatePresentationDescriptor().unwrap();
             assert_eq!(pd.GetStreamDescriptorCount().unwrap(), 1);
@@ -730,6 +735,27 @@ mod tests {
             assert_eq!(*p, 200);
             buf.Unlock().unwrap();
             src.Shutdown().unwrap();
+            act.ShutdownObject().unwrap();
+
+            // A vertical camera, requested over the bus, offers portrait formats.
+            w.set_portrait(true);
+            let act: IMFActivate = factory.CreateInstance(None).unwrap();
+            let src: IMFMediaSourceEx = act.ActivateObject().unwrap();
+            let mut sel = BOOL(0);
+            let mut sd = None;
+            src.CreatePresentationDescriptor()
+                .unwrap()
+                .GetStreamDescriptorByIndex(0, &mut sel, &mut sd)
+                .unwrap();
+            let size = sd
+                .unwrap()
+                .GetMediaTypeHandler()
+                .unwrap()
+                .GetCurrentMediaType()
+                .unwrap()
+                .GetUINT64(&MF_MT_FRAME_SIZE)
+                .unwrap();
+            assert_eq!((size >> 32, size & 0xFFFF_FFFF), (1080, 1920));
             act.ShutdownObject().unwrap();
         }
     }

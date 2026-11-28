@@ -20,6 +20,8 @@ pub struct Settings {
     pub adb_path: String,
     pub backend: Backend,
     pub mirror: bool,
+    /// Vertical (portrait) virtual camera.
+    pub portrait: bool,
     pub start_with_windows: bool,
     /// 480 / 720 / 1080.
     pub resolution: u16,
@@ -38,6 +40,7 @@ impl Default for Settings {
             adb_path: String::new(),
             backend: Backend::Auto,
             mirror: false,
+            portrait: false,
             start_with_windows: false,
             resolution: 720,
             fps: 30,

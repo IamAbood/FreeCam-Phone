@@ -24,7 +24,7 @@ const v = $('v');
 const key = new URLSearchParams(location.search).get('k') || '';
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { alpha: false });
-let facing = 'environment', height = 720, fps = 30;
+let facing = 'environment', height = 720, fps = 30, portrait = false;
 let stream = null, track = null, enc = null, ws = null, codec = null;
 let rx = new Uint8Array(0), frameNo = 0, forceKey = true, lastFrame = 0, loopId = 0;
 let sent = 0, bytes = 0, controls = Promise.resolve();
@@ -97,7 +97,8 @@ async function pickCodec(w, h) {
 
 async function makeEncoder() {
   if (enc) { try { enc.close(); } catch (e) {} enc = null; }
-  canvas.width = width(); canvas.height = height;
+  // Phone held upright → tall video (e.g. 720x1280), like the phone's own camera.
+  [canvas.width, canvas.height] = portrait ? [height, width()] : [width(), height];
   codec = await pickCodec(canvas.width, canvas.height);
   if (!codec) { status('This browser cannot encode H.264 video.'); return; }
   const e = new VideoEncoder({
@@ -116,11 +117,18 @@ async function makeEncoder() {
 
 function onVideoFrame(now, meta) {
   if (!enc || enc.state !== 'configured' || !ws || ws.readyState !== 1 || !v.videoWidth) return;
+  if ((v.videoHeight > v.videoWidth) !== portrait) { // phone rotated: re-open the encoder
+    portrait = !portrait;
+    try { enc.close(); } catch (e) {}
+    enc = null;
+    controls = controls.then(makeEncoder);
+    return;
+  }
   if (now - lastFrame < 1000 / fps - 4) return;
   if (enc.encodeQueueSize > 2) return;
   if (ws.bufferedAmount > 1000000) { forceKey = true; return; } // network congested: skip to a keyframe
   lastFrame = now;
-  // Cover-crop into the 16:9 encode size (a portrait phone gets the middle band).
+  // Cover-crop into the encode size (16:9 or 9:16, matching how the phone is held).
   const cw = canvas.width, ch = canvas.height, vw = v.videoWidth, vh = v.videoHeight;
   const s = Math.max(cw / vw, ch / vh);
   ctx.drawImage(v, (cw - vw * s) / 2, (ch - vh * s) / 2, vw * s, vh * s);
