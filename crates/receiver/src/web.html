@@ -65,6 +65,11 @@ function sendStats() {
   d.setUint32(4, Math.round(bytes * 8 / 1000), true);
   b[8] = 0; // frames are already upright: never ask the PC to rotate
   d.setFloat32(9, caps.zoom ? caps.zoom.max : 1, true);
+  const ec = caps.exposureCompensation; // PC exposure slider works in steps of ec.step
+  if (ec && ec.step > 0) {
+    d.setInt8(13, Math.max(-128, Math.round(ec.min / ec.step)));
+    d.setInt8(14, Math.min(127, Math.round(ec.max / ec.step)));
+  }
   b[15] = caps.torch ? 1 : 0;
   send(7, b);
   sent = 0; bytes = 0;
@@ -156,9 +161,17 @@ async function control(d) {
       case 2: { const h = d.getUint16(1, true); if (h !== height) { height = h; await startCamera(); await makeEncoder(); } break; }
       case 3: { const f = d.getUint8(1); if (f !== fps) { fps = f; await startCamera(); await makeEncoder(); } break; }
       case 4: await track.applyConstraints({ advanced: [{ torch: d.getUint8(1) !== 0 }] }); break;
+      case 6: { // brighten/darken the picture (browsers can't dim the flashlight itself)
+        const ec = track.getCapabilities().exposureCompensation;
+        if (ec && ec.step > 0) {
+          const val = Math.max(ec.min, Math.min(ec.max, d.getInt8(1) * ec.step));
+          await track.applyConstraints({ advanced: [{ exposureCompensation: val }] });
+        }
+        break;
+      }
       case 7: await track.applyConstraints({ advanced: [{ zoom: d.getFloat32(1, true) }] }); break;
       case 9: forceKey = true; break;
-      // Focus, exposure and mic aren't reliably exposed to web pages.
+      // Focus and mic aren't reliably exposed to web pages.
     }
   } catch (e) {}
 }

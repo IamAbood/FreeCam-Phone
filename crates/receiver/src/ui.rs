@@ -209,7 +209,7 @@ impl App {
         }
         let stats = st.stats.clone();
         if stats.as_ref().is_none_or(|s| s.has_torch)
-            && ui.checkbox(&mut self.torch, "Torch").changed()
+            && ui.checkbox(&mut self.torch, "Flashlight").changed()
         {
             sh.send(Control::Torch(self.torch));
         }
@@ -217,7 +217,7 @@ impl App {
             .as_ref()
             .map_or((-6, 6, 4.0), |s| (s.ev_min, s.ev_max, s.zoom_max.max(1.0)));
         if ui
-            .add(egui::Slider::new(&mut self.ev, ev_min..=ev_max).text("Exposure"))
+            .add(egui::Slider::new(&mut self.ev, ev_min..=ev_max).text("Brightness (exposure)"))
             .changed()
         {
             sh.send(Control::Exposure(self.ev));
