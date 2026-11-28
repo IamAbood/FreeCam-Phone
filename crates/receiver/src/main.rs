@@ -10,12 +10,14 @@ mod decode;
 mod settings;
 mod ui;
 mod vcam;
+mod web;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
     let shared = conn::Shared::new(settings::Settings::load());
     conn::spawn(shared.clone());
+    web::spawn(shared.clone());
     let minimized = std::env::args().any(|a| a == "--minimized");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

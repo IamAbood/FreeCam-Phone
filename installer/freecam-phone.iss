@@ -41,10 +41,14 @@ Name: "{group}\FreeCam Phone"; Filename: "{app}\freecam-phone.exe"
 Name: "{group}\Uninstall FreeCam Phone"; Filename: "{uninstallexe}"
 
 [Run]
+; Let phones on the private network open the browser-camera page (TCP 47810).
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""FreeCam Phone browser camera"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""FreeCam Phone browser camera"" dir=in action=allow protocol=TCP localport=47810 profile=private program=""{app}\freecam-phone.exe"""; Flags: runhidden
 Filename: "{app}\freecam-phone.exe"; Description: "Launch FreeCam Phone"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM freecam-phone.exe /F"; Flags: runhidden; RunOnceId: "KillApp"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""FreeCam Phone browser camera"""; Flags: runhidden; RunOnceId: "DelFirewall"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\FreeCamPhone"

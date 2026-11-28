@@ -18,6 +18,10 @@ tray-icon = "0.26"
 mdns-sd = { version = "0.22", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+qrcode = { version = "0.15.0", default-features = false }
 
 [dependencies.windows]
 version = "0.58"

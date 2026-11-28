@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FreeCam Phone</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #000; color: #eee; font: 16px system-ui, sans-serif; }
+  video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
+  #bar { display: flex; gap: 12px; align-items: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  #status { flex: 1; }
+  button { font: inherit; padding: 10px 18px; border: 0; border-radius: 8px; background: #1e6ee6; color: #fff; }
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+<div id="bar"><span id="status">Starting camera…</span><button id="go" hidden>Start camera</button></div>
+<script>
+// Speaks the FreeCam Phone wire protocol ([u8 type][u32 len LE][payload]) over
+// a WebSocket to the PC app that served this page. Times are performance.now() µs.
+const $ = id => document.getElementById(id);
+const v = $('v');
+const key = new URLSearchParams(location.search).get('k') || '';
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+let facing = 'environment', height = 720, fps = 30;
+let stream = null, track = null, enc = null, ws = null, codec = null;
+let rx = new Uint8Array(0), frameNo = 0, forceKey = true, lastFrame = 0, loopId = 0;
+let sent = 0, bytes = 0, controls = Promise.resolve();
+
+const status = t => { $('status').textContent = t; };
+const nowUs = () => BigInt(Math.round(performance.now() * 1000));
+const width = () => Math.round(height * 16 / 9 / 2) * 2;
+
+function packet(type, body) {
+  const p = new Uint8Array(5 + body.length);
+  p[0] = type;
+  new DataView(p.buffer).setUint32(1, body.length, true);
+  p.set(body, 5);
+  return p;
+}
+function send(type, body) { if (ws && ws.readyState === 1) ws.send(packet(type, body)); }
+
+function sendHello() {
+  const name = new TextEncoder().encode('Phone browser');
+  const b = new Uint8Array(6 + name.length);
+  b.set([70, 67, 65, 77]); // "FCAM"
+  new DataView(b.buffer).setUint16(4, 1, true);
+  b.set(name, 6);
+  send(1, b);
+}
+function sendVideoConfig() {
+  const b = new Uint8Array(6), d = new DataView(b.buffer);
+  b[0] = 1; // H.264; SPS/PPS travel in-band with keyframes
+  d.setUint16(1, canvas.width, true);
+  d.setUint16(3, canvas.height, true);
+  b[5] = fps;
+  send(2, b);
+}
+function sendStats() {
+  const caps = (track && track.getCapabilities) ? track.getCapabilities() : {};
+  const b = new Uint8Array(17), d = new DataView(b.buffer);
+  d.setFloat32(0, sent, true);
+  d.setUint32(4, Math.round(bytes * 8 / 1000), true);
+  b[8] = 0; // frames are already upright: never ask the PC to rotate
+  d.setFloat32(9, caps.zoom ? caps.zoom.max : 1, true);
+  b[15] = caps.torch ? 1 : 0;
+  send(7, b);
+  sent = 0; bytes = 0;
+}
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: facing }, width: { ideal: width() }, height: { ideal: height }, frameRate: { ideal: fps } },
+  });
+  track = stream.getVideoTracks()[0];
+  v.srcObject = stream;
+  await v.play().catch(() => {});
+  const id = ++loopId;
+  const cb = (now, meta) => { if (id !== loopId) return; v.requestVideoFrameCallback(cb); onVideoFrame(now, meta); };
+  v.requestVideoFrameCallback(cb);
+}
+
+async function pickCodec(w, h) {
+  // Baseline first (lowest latency), then Main/High; level 4.2 covers 1080p60.
+  for (const c of ['avc1.42E02A', 'avc1.42E028', 'avc1.42E01F', 'avc1.4D402A', 'avc1.64002A']) {
+    try {
+      const r = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, framerate: fps });
+      if (r.supported) return c;
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function makeEncoder() {
+  if (enc) { try { enc.close(); } catch (e) {} enc = null; }
+  canvas.width = width(); canvas.height = height;
+  codec = await pickCodec(canvas.width, canvas.height);
+  if (!codec) { status('This browser cannot encode H.264 video.'); return; }
+  const e = new VideoEncoder({
+    output: onChunk,
+    error: err => { status('Encoder error: ' + err.message); if (enc === e) enc = null; setTimeout(makeEncoder, 1000); },
+  });
+  e.configure({
+    codec, width: canvas.width, height: canvas.height, framerate: fps,
+    bitrate: { 480: 1500000, 720: 4000000, 1080: 8000000 }[height] * fps / 30,
+    latencyMode: 'realtime', avc: { format: 'annexb' },
+  });
+  enc = e;
+  forceKey = true;
+  sendVideoConfig();
+}
+
+function onVideoFrame(now, meta) {
+  if (!enc || enc.state !== 'configured' || !ws || ws.readyState !== 1 || !v.videoWidth) return;
+  if (now - lastFrame < 1000 / fps - 4) return;
+  if (enc.encodeQueueSize > 2) return;
+  if (ws.bufferedAmount > 1000000) { forceKey = true; return; } // network congested: skip to a keyframe
+  lastFrame = now;
+  // Cover-crop into the 16:9 encode size (a portrait phone gets the middle band).
+  const cw = canvas.width, ch = canvas.height, vw = v.videoWidth, vh = v.videoHeight;
+  const s = Math.max(cw / vw, ch / vh);
+  ctx.drawImage(v, (cw - vw * s) / 2, (ch - vh * s) / 2, vw * s, vh * s);
+  const t = (meta && meta.captureTime) || now;
+  const f = new VideoFrame(canvas, { timestamp: Math.round(t * 1000) });
+  enc.encode(f, { keyFrame: forceKey || frameNo % fps === 0 });
+  f.close();
+  forceKey = false;
+  frameNo++;
+}
+
+function onChunk(chunk) {
+  const b = new Uint8Array(9 + chunk.byteLength), d = new DataView(b.buffer);
+  d.setBigUint64(0, BigInt(Math.max(0, chunk.timestamp)), true);
+  b[8] = chunk.type === 'key' ? 1 : 0;
+  chunk.copyTo(b.subarray(9));
+  send(3, b);
+  sent++; bytes += b.length;
+}
+
+async function control(d) {
+  try {
+    switch (d.getUint8(0)) {
+      case 1: facing = facing === 'user' ? 'environment' : 'user'; await startCamera(); forceKey = true; break;
+      case 2: { const h = d.getUint16(1, true); if (h !== height) { height = h; await startCamera(); await makeEncoder(); } break; }
+      case 3: { const f = d.getUint8(1); if (f !== fps) { fps = f; await startCamera(); await makeEncoder(); } break; }
+      case 4: await track.applyConstraints({ advanced: [{ torch: d.getUint8(1) !== 0 }] }); break;
+      case 7: await track.applyConstraints({ advanced: [{ zoom: d.getFloat32(1, true) }] }); break;
+      case 9: forceKey = true; break;
+      // Focus, exposure and mic aren't reliably exposed to web pages.
+    }
+  } catch (e) {}
+}
+
+function onPacket(type, d) {
+  if (type === 8) { // Ping → Pong
+    const b = new Uint8Array(16), o = new DataView(b.buffer);
+    o.setBigUint64(0, d.getBigUint64(0, true), true);
+    o.setBigUint64(8, nowUs(), true);
+    send(9, b);
+  } else if (type === 6) {
+    const copy = new DataView(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+    controls = controls.then(() => control(copy));
+  }
+}
+
+function connect() {
+  ws = new WebSocket(`wss://${location.host}/ws?k=${encodeURIComponent(key)}`);
+  ws.binaryType = 'arraybuffer';
+  rx = new Uint8Array(0);
+  ws.onopen = () => { status('Connected: streaming to your PC'); sendHello(); controls = controls.then(makeEncoder); };
+  ws.onclose = () => { status('Waiting for the PC app…'); setTimeout(connect, 2000); };
+  ws.onmessage = e => {
+    const n = new Uint8Array(e.data), m = new Uint8Array(rx.length + n.length);
+    m.set(rx); m.set(n, rx.length); rx = m;
+    while (rx.length >= 5) {
+      const len = new DataView(rx.buffer, rx.byteOffset).getUint32(1, true);
+      if (rx.length < 5 + len) break;
+      onPacket(rx[0], new DataView(rx.buffer, rx.byteOffset + 5, len));
+      rx = rx.subarray(5 + len);
+    }
+  };
+}
+
+async function keepAwake() {
+  try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+
+async function start() {
+  $('go').hidden = true;
+  if (!key) { status('Open this page by scanning the QR code in the FreeCam Phone app on your PC.'); return; }
+  if (!window.VideoEncoder || !navigator.mediaDevices || !v.requestVideoFrameCallback) {
+    status('This browser is not supported. Use Chrome on Android or Safari 17+ on iPhone.');
+    return;
+  }
+  status('Starting camera…');
+  try { await startCamera(); } catch (e) {
+    status('Camera blocked (' + e.name + '). Allow camera access, then tap Start.');
+    $('go').hidden = false;
+    return;
+  }
+  keepAwake();
+  connect();
+  setInterval(sendStats, 1000);
+}
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+$('go').onclick = start;
+start();
+</script>
+</body>
+</html>

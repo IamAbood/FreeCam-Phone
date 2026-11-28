@@ -28,6 +28,8 @@ pub struct Settings {
     pub audio_device: String,
     /// "usb:<serial>" / "wifi:<name>"; empty = automatic (USB preferred).
     pub device: String,
+    /// Secret in the phone-browser URL; generated on first run.
+    pub web_token: String,
 }
 
 impl Default for Settings {
@@ -41,16 +43,18 @@ impl Default for Settings {
             fps: 30,
             audio_device: "CABLE Input".into(),
             device: String::new(),
+            web_token: String::new(),
         }
     }
 }
 
+/// %APPDATA%\FreeCamPhone
+pub fn dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("FreeCamPhone"))
+}
+
 fn path() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(std::env::var_os("APPDATA")?)
-            .join("FreeCamPhone")
-            .join("settings.toml"),
-    )
+    Some(dir()?.join("settings.toml"))
 }
 
 impl Settings {

@@ -9,6 +9,7 @@ Turn an Android phone into a webcam and microphone for Windows. Open source (MIT
 - Remote controls from the PC: switch camera, 480p/720p/1080p, 30/60 fps, torch, tap-to-focus, exposure, zoom, mic on/off, plus mirror.
 - **Phone microphone** on the PC through a virtual audio cable (see below).
 - Latency and fps are shown live in the Windows app.
+- **No app needed:** scan a QR code and use the phone's browser as the camera (see below).
 
 ## Install
 
@@ -18,6 +19,15 @@ Turn an Android phone into a webcam and microphone for Windows. Open source (MIT
 4. **USB (optional, lower latency):** enable *Developer options → USB debugging* on the phone and install Google's [platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) on the PC. The app finds `adb` on `PATH`, in `%ANDROID_HOME%` or `%LOCALAPPDATA%\Android\Sdk`, or at the path you set in Settings.
 
 Choose **FreeCam Phone Camera** as the camera in your app. While no phone is connected, the camera shows a "FreeCam Phone — waiting for phone" card instead of failing.
+
+### Phone browser (no app install)
+
+The Windows app shows a QR code under **Phone browser (no app)**. Scan it with the phone (same Wi-Fi network) and the page starts the camera and streams to the PC by itself. It takes over from any connected phone app.
+
+- **First time only:** the browser warns that the connection isn't private. Browsers only allow camera access on HTTPS pages, and the PC uses its own self-signed certificate because no certificate authority can vouch for a LAN address. Tap *Advanced, then Proceed*, then allow camera access.
+- Works with Chrome on Android and Safari 17+ on iPhone. Keep the page open with the screen on.
+- Supports switching cameras, resolution, frame rate, torch and zoom (where the phone's browser exposes them). Tap-to-focus, exposure and the microphone need the app.
+- The URL contains a secret token, so other devices on the network can't stream into your camera. The installer opens TCP port 47810 for private networks only.
 
 ### Microphone
 
@@ -53,6 +63,7 @@ Closing the window hides it to the tray. Use the tray's **Quit** to exit.
 | Black or placeholder image | Make sure the phone app is in the foreground with the screen on. |
 | Image upside-down | Rotate the phone 180° (the app streams in landscape). |
 | High latency | Use USB, 720p, or 30 fps. The phone's 5 GHz Wi-Fi helps. |
+| QR page won't load | Phone and PC on the same network? The network must be set to *Private* in Windows, or allow `freecam-phone.exe` through the firewall. |
 | No mic audio | Is VB-CABLE installed? Check **Phone audio to** and the mic toggle, and select *CABLE Output* in your app. |
 
 ## How it works
@@ -67,6 +78,8 @@ AudioRecord 48k mono ────────┤  TCP       ├─ mDNS browse /
                                           ├─ softcam sender ──────────► freecam_dshow.dll (DirectShow apps)
                                           └─ WASAPI ─► CABLE Input
 ```
+
+A phone browser speaks the same protocol over a WebSocket: the receiver serves an HTTPS page (port 47810) that encodes H.264 with WebCodecs, and bridges each browser to a loopback port the connection manager treats like any phone.
 
 The wire protocol (`crates/protocol`) is one TCP connection carrying `[u8 type][u32 len][payload]` packets: Hello, VideoConfig, VideoFrame, AudioConfig, AudioFrame, Control, Stats, Ping/Pong. The phone is the server on port 47800 and advertises `_freecamphone._tcp`.
 

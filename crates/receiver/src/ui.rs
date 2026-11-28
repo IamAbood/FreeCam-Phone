@@ -128,7 +128,9 @@ impl App {
             );
         }
         if st.usb.is_empty() && st.wifi.is_empty() {
-            ui.weak("No phones found yet. Open FreeCam Phone on the phone.");
+            ui.weak(
+                "No phones found yet. Open FreeCam Phone on the phone, or scan the QR code below.",
+            );
         }
         if device != before {
             self.save(|s| s.device = device);
@@ -144,6 +146,25 @@ impl App {
                 lock(&self.shared.state).enabled = true;
             }
         });
+        ui.separator();
+
+        egui::CollapsingHeader::new("Phone browser (no app)")
+            .default_open(true)
+            .show(ui, |ui| match (&st.web_error, st.web_url.as_str()) {
+                (Some(e), _) => {
+                    ui.weak(e);
+                }
+                (None, "") => {
+                    ui.weak("Not available: this PC has no network connection.");
+                }
+                (None, url) => {
+                    qr(ui, url);
+                    ui.add(egui::Label::new(egui::RichText::new(url).monospace().small()).selectable(true));
+                    ui.weak(
+                        "Scan with the phone's camera. The first time, the browser warns that the connection isn't private (this PC made its own certificate): tap Advanced, then Proceed.",
+                    );
+                }
+            });
         ui.separator();
 
         ui.strong("Camera");
@@ -311,6 +332,30 @@ impl App {
             self.shared.send(Control::Focus { x, y });
             ui.painter()
                 .circle_stroke(pos, 20.0, (2.0, Color32::YELLOW));
+        }
+    }
+}
+
+/// Draws `text` as a QR code (dark modules on white, 4-module quiet zone).
+fn qr(ui: &mut egui::Ui, text: &str) {
+    let Ok(code) = qrcode::QrCode::new(text) else {
+        return;
+    };
+    let n = code.width();
+    let total = n + 8;
+    let px = (220.0 / total as f32).floor().max(2.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::Vec2::splat(px * total as f32), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, Color32::WHITE);
+    for (i, c) in code.to_colors().iter().enumerate() {
+        if *c == qrcode::Color::Dark {
+            let at = rect.min + egui::vec2((i % n + 4) as f32, (i / n + 4) as f32) * px;
+            p.rect_filled(
+                egui::Rect::from_min_size(at, egui::Vec2::splat(px)),
+                0.0,
+                Color32::BLACK,
+            );
         }
     }
 }

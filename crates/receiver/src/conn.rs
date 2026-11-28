@@ -39,6 +39,11 @@ pub struct State {
     /// mDNS-discovered phones: name → address.
     pub wifi: BTreeMap<String, SocketAddr>,
     pub usb: Vec<String>,
+    /// Loopback port of a connected phone browser (see web.rs); wins over phones.
+    pub browser: Option<u16>,
+    /// URL for the phone browser (empty when offline); web_error says why it's down.
+    pub web_url: String,
+    pub web_error: Option<String>,
     pub video_size: (usize, usize),
 }
 
@@ -88,7 +93,7 @@ impl Shared {
         }
     }
 
-    fn repaint(&self) {
+    pub fn repaint(&self) {
         if let Some(c) = lock(&self.repaint).as_ref() {
             c.request_repaint();
         }
@@ -167,11 +172,16 @@ fn discovery(shared: Arc<Shared>) {
 enum Target {
     Usb(String),
     Wifi(String, SocketAddr),
+    Browser(u16),
 }
 
 fn pick(shared: &Shared) -> Option<Target> {
     let want = lock(&shared.settings).device.clone();
     let st = lock(&shared.state);
+    // A browser only connects when someone just opened the page, so it wins.
+    if let Some(port) = st.browser {
+        return Some(Target::Browser(port));
+    }
     if let Some(serial) = want.strip_prefix("usb:") {
         return st
             .usb
@@ -230,6 +240,10 @@ fn manager(shared: Arc<Shared>) {
                 )
             }
             Target::Wifi(name, a) => (*a, format!("Wi-Fi ({name}, {a})")),
+            Target::Browser(port) => (
+                SocketAddr::from(([127, 0, 0, 1], *port)),
+                "Wi-Fi (browser)".into(),
+            ),
         };
         set_status(&shared, format!("Connecting via {via}…"));
         let started = Instant::now();
