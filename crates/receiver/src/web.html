@@ -27,7 +27,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 let facing = 'environment', height = 720, fps = 30, portrait = false;
 let stream = null, track = null, enc = null, ws = null, codec = null;
 let rx = new Uint8Array(0), frameNo = 0, forceKey = true, lastFrame = 0, loopId = 0;
-let sent = 0, bytes = 0, controls = Promise.resolve();
+let sent = 0, bytes = 0, controls = Promise.resolve(), latest = {};
 
 const status = t => { $('status').textContent = t; };
 const nowUs = () => BigInt(Math.round(performance.now() * 1000));
@@ -184,7 +184,16 @@ function onPacket(type, d) {
     send(9, b);
   } else if (type === 6) {
     const copy = new DataView(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
-    controls = controls.then(() => control(copy));
+    const tag = copy.getUint8(0);
+    if (tag === 6 || tag === 7) {
+      // Slider drags send many values; apply only the newest so the camera
+      // never works through a backlog (which froze the video).
+      const queued = tag in latest;
+      latest[tag] = copy;
+      if (!queued) controls = controls.then(() => { const c = latest[tag]; delete latest[tag]; return control(c); });
+    } else {
+      controls = controls.then(() => control(copy));
+    }
   }
 }
 
