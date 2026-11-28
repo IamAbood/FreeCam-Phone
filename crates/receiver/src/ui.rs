@@ -278,6 +278,7 @@ impl App {
             ui.text_edit_singleline(&mut s.adb_path)
                 .on_hover_text("Leave empty to auto-detect");
         });
+        self.update_ui(ui);
         if format!("{s:?}") == before {
             return;
         }
@@ -295,6 +296,39 @@ impl App {
         }
         *lock(&self.shared.settings) = s.clone();
         s.save();
+    }
+
+    fn update_ui(&self, ui: &mut egui::Ui) {
+        use crate::update::{self, Status};
+        let sh = self.shared.clone();
+        ui.horizontal(|ui| match lock(&sh.update).clone() {
+            Status::Idle => {
+                if ui.button("Check for updates").clicked() {
+                    update::check(sh.clone());
+                }
+            }
+            Status::Checking => {
+                ui.label("Checking for updates…");
+            }
+            Status::UpToDate => {
+                ui.label(format!("Up to date ({})", update::VERSION));
+            }
+            Status::Available { version, url } => {
+                if ui.button(format!("Update to {version}")).clicked() {
+                    update::install(sh.clone(), url);
+                }
+            }
+            Status::Downloading => {
+                ui.label("Downloading update…");
+            }
+            Status::Failed(e) => {
+                if ui.button("Retry update check").clicked() {
+                    update::check(sh.clone());
+                }
+                ui.weak(e);
+            }
+        });
+        ui.weak(format!("Version {}", update::VERSION));
     }
 
     fn save(&self, f: impl FnOnce(&mut crate::settings::Settings)) {

@@ -57,6 +57,7 @@ pub struct Shared {
     pub repaint: Mutex<Option<eframe::egui::Context>>,
     pub outputs: Mutex<vcam::Outputs>,
     pub audio: Mutex<audio::Sink>,
+    pub update: Mutex<crate::update::Status>,
     last_frame: Mutex<Option<Instant>>,
 }
 
@@ -77,6 +78,7 @@ impl Shared {
             repaint: Mutex::new(None),
             outputs: Mutex::new(outputs),
             last_frame: Mutex::new(None),
+            update: Mutex::default(),
         })
     }
 

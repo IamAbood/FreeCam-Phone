@@ -9,6 +9,7 @@ mod conn;
 mod decode;
 mod settings;
 mod ui;
+mod update;
 mod vcam;
 mod web;
 
