@@ -20,6 +20,8 @@ pub struct Settings {
     pub adb_path: String,
     pub backend: Backend,
     pub mirror: bool,
+    /// Turn the picture upside down (some phones/browsers deliver it rotated).
+    pub rotate180: bool,
     /// Vertical (portrait) virtual camera.
     pub portrait: bool,
     pub start_with_windows: bool,
@@ -40,6 +42,7 @@ impl Default for Settings {
             adb_path: String::new(),
             backend: Backend::Auto,
             mirror: false,
+            rotate180: false,
             portrait: false,
             start_with_windows: false,
             resolution: 720,

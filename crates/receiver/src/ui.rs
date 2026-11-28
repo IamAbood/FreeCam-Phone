@@ -242,6 +242,7 @@ impl App {
         let mut s = lock(&self.shared.settings).clone();
         let before = format!("{s:?}");
         ui.checkbox(&mut s.mirror, "Mirror video");
+        ui.checkbox(&mut s.rotate180, "Rotate 180° (fix upside-down)");
         ui.checkbox(&mut s.portrait, "Vertical camera (portrait)")
             .on_hover_text(
                 "Apps see a 1080x1920 camera. Reopen the camera in your app after changing this.",
@@ -329,6 +330,7 @@ impl App {
                 .stats
                 .as_ref()
                 .is_some_and(|s| s.facing == 1)
+                != lock(&self.shared.settings).rotate180
             {
                 x = 1.0 - x;
                 y = 1.0 - y;

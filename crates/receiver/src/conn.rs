@@ -101,7 +101,7 @@ impl Shared {
 
     fn publish(&self, mut f: Frame, front: bool) {
         // Front sensors are mounted 180° from back ones in landscape.
-        if front {
+        if front != lock(&self.settings).rotate180 {
             f.rotate180();
         }
         if lock(&self.settings).mirror {
