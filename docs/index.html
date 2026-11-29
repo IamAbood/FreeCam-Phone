@@ -50,6 +50,21 @@ const label = (() => {
   return `${kind} · ${app} (${device.slice(0, 4)})`;
 })();
 const askHint = `If your PC asks, allow "${label}".`;
+
+// GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
+// load it (once per tab, so a slow-to-update server can't cause a reload loop).
+const PAGE_VERSION = '2026-11-29.4';
+if (internet && !sessionStorage.getItem('freecam-fresh')) {
+  fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
+    .then(r => r.text())
+    .then(t => {
+      if (!t.includes(`PAGE_VERSION = '${PAGE_VERSION}'`)) {
+        sessionStorage.setItem('freecam-fresh', '1');
+        location.replace(location.pathname + '?v=' + Date.now() + location.hash);
+      }
+    })
+    .catch(() => {});
+}
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { alpha: false });
 const te = new TextEncoder(), td = new TextDecoder();
