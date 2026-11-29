@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- Only this page's own script and the two signalling brokers; nothing else can load or connect. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io https://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io https://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>FreeCam Phone</title>
 <style>
@@ -53,7 +53,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.5';
+const PAGE_VERSION = '2026-11-29.6';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -311,15 +311,70 @@ const BROKERS = [
 ];
 let aesKey, topic;
 
-function loadMqtt() {
-  if (window.mqtt) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'mqtt.min.js'; // mqtt.js 5.10.1 (MIT), kept next to this page
-    s.onload = resolve;
-    s.onerror = () => reject(new Error("Can't load the connection helper. Check your internet."));
-    document.head.appendChild(s);
-  });
+// A tiny MQTT 3.1.1 client over WebSocket: CONNECT, SUBSCRIBE, PUBLISH (QoS 0) and
+// keep-alive are all the signalling needs. (mqtt.js hung on some phone browsers.)
+function mqttClient(b) {
+  const ws = new WebSocket(b.url, 'mqtt');
+  ws.binaryType = 'arraybuffer';
+  const handlers = { connect: [], message: [], error: [], close: [] };
+  const emit = (ev, ...args) => handlers[ev].forEach(f => f(...args));
+  const str = s => { const u = te.encode(s); return [u.length >> 8, u.length & 255, ...u]; };
+  const frame = (type, body) => { // fixed header + "remaining length" varint + body
+    const len = []; let n = body.length;
+    do { let d = n & 127; n = Math.floor(n / 128); if (n) d |= 128; len.push(d); } while (n);
+    const p = new Uint8Array(1 + len.length + body.length);
+    p[0] = type; p.set(len, 1); p.set(body, 1 + len.length);
+    return p;
+  };
+  const out = p => { if (ws.readyState === 1) ws.send(p); };
+  let buf = new Uint8Array(0), ping = 0, closed = false, nextId = 0;
+  const acks = {};
+  const c = {
+    on(ev, f) { handlers[ev].push(f); return c; },
+    subscribe(t, _opts, cb) { const id = ++nextId; acks[id] = cb; out(frame(0x82, [id >> 8, id & 255, ...str(t), 0])); },
+    publish(t, bytes) {
+      const head = str(t), body = new Uint8Array(head.length + bytes.length);
+      body.set(head); body.set(bytes, head.length);
+      out(frame(0x30, body));
+    },
+    end() { closed = true; clearInterval(ping); try { ws.close(); } catch (e) {} },
+  };
+  ws.onopen = () => {
+    const login = b.username != null;
+    const id = 'fcp' + hex(crypto.getRandomValues(new Uint8Array(8)));
+    out(frame(0x10, [...str('MQTT'), 4, 0x02 | (login ? 0xC0 : 0), 0, 60, ...str(id),
+      ...(login ? [...str(b.username), ...str(b.password)] : [])]));
+  };
+  ws.onmessage = e => {
+    const n = new Uint8Array(e.data), m = new Uint8Array(buf.length + n.length);
+    m.set(buf); m.set(n, buf.length); buf = m;
+    for (;;) {
+      let len = 0, mul = 1, i = 1;
+      for (;;) {
+        if (i >= buf.length) return; // wait for more bytes
+        const d = buf[i++]; len += (d & 127) * mul; mul *= 128;
+        if (!(d & 128)) break;
+        if (i > 4) { c.end(); return; } // malformed
+      }
+      if (buf.length < i + len) return;
+      const type = buf[0], body = buf.slice(i, i + len);
+      buf = buf.slice(i + len);
+      if (type >> 4 === 2) { // CONNACK
+        if (body[1] === 0) { ping = setInterval(() => out(new Uint8Array([0xC0, 0])), 30000); emit('connect'); }
+        else { emit('error', new Error('refused (' + body[1] + ')')); c.end(); }
+      } else if (type >> 4 === 9) { // SUBACK
+        const id = (body[0] << 8) | body[1], cb = acks[id];
+        delete acks[id];
+        if (cb) cb();
+      } else if (type >> 4 === 3) { // PUBLISH
+        const tl = (body[0] << 8) | body[1], qos = (type >> 1) & 3;
+        emit('message', td.decode(body.subarray(2, 2 + tl)), body.slice(2 + tl + (qos ? 2 : 0)));
+      }
+    }
+  };
+  ws.onerror = () => emit('error', new Error('connection failed'));
+  ws.onclose = () => { clearInterval(ping); if (!closed) emit('close'); closed = true; };
+  return c;
 }
 async function sha256(label, data) {
   const b = new Uint8Array(label.length + data.length);
@@ -346,7 +401,7 @@ async function probe() {
   const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r('no answer'), ms))]);
   const get = url => within(fetch(url, { mode: 'no-cors', cache: 'no-store' }).then(() => 'ok', () => 'failed'), 8000);
   const [site, https, ws] = await Promise.all([
-    get('mqtt.LICENSE.md'),
+    get(location.pathname),
     get('https://public.cloud.shiftr.io/'),
     within(new Promise(r => {
       try {
@@ -370,12 +425,14 @@ function connectBroker() { // the first broker that answers, or an error within 
       const names = BROKERS.map((b, i) => new URL(b.url).hostname.split('.').slice(-2, -1)[0] + ': ' + why[i]);
       probe().then(p => reject(new Error("Can't reach the connection servers from this network (" + names.join(', ') + '; test: ' + p + ')' + (navigator.onLine ? '' : ', phone offline') + '.')));
     };
-    const timer = setTimeout(fail, 12000);
+    const all = [];
+    const timer = setTimeout(() => { all.forEach(x => x.end()); fail(); }, 12000);
     BROKERS.forEach((b, i) => {
       let c;
       try {
-        c = mqtt.connect(b.url, { connectTimeout: 10000, reconnectPeriod: 0, clean: true, username: b.username, password: b.password });
+        c = mqttClient(b);
       } catch (e) { why[i] = 'error ' + (e.message || e); if (--left === 0) fail(); return; }
+      all.push(c);
       let out = false;
       const t0 = performance.now();
       // Fast = name blocked or refused (DNS filter, ad-blocker); ~10 s = connection silently dropped.
@@ -397,7 +454,6 @@ function connectBroker() { // the first broker that answers, or an error within 
 async function connectRtc() {
   try {
     status('Loading…');
-    await loadMqtt();
     await derive();
     status('Reaching the connection servers…');
     mq = await connectBroker();
