@@ -162,6 +162,38 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
+/// A grid of small pill buttons, three to a row, one of them selected. True when it changed.
+fn chips<'a, T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: impl IntoIterator<Item = (T, &'a str)>,
+) -> bool {
+    let mut changed = false;
+    let w = (ui.available_width() - 2.0 * 6.0) / 3.0;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (v, name) in options {
+                let on = *value == v;
+                let text = RichText::new(name).small().strong().color(if on {
+                    Color32::WHITE
+                } else {
+                    MUTED
+                });
+                let b = egui::Button::new(text)
+                    .fill(if on { PURPLE } else { RAISED })
+                    .corner_radius(9)
+                    .min_size(vec2(w, 30.0));
+                if ui.add(b).clicked() && !on {
+                    *value = v;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
 /// A row of pill buttons, one of them selected. Returns true when it changed.
 fn segmented<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -765,42 +797,26 @@ impl App {
             let s = lock(&sh.settings).clone();
             let browser = st.browser.is_some();
             ui.add_enabled_ui(browser, |ui| {
-                let (mut blur, mut framing) = (s.blur, s.framing);
-                let b = ui
-                    .checkbox(&mut blur, "Background blur")
-                    .on_hover_text("Ctrl+Alt+B");
+                let mut framing = s.framing;
                 let f = ui
                     .checkbox(&mut framing, "Auto-framing")
                     .on_hover_text("Keeps your face centred and zooms in a little as you move");
-                if b.changed() || f.changed() {
-                    self.save(|s| (s.blur, s.framing) = (blur, framing));
+                ui.label(muted("Background (Ctrl+Alt+B blurs)").small());
+                let mut bg = s.background as usize;
+                let names = crate::settings::BACKGROUNDS.iter().copied().enumerate();
+                if chips(ui, &mut bg, names) || f.changed() {
+                    self.save(|s| (s.background, s.framing) = (bg as u8, framing));
                     sh.send_effects();
                 }
             });
             if !browser {
-                ui.label(muted("Blur and auto-framing work with the phone browser.").small());
+                ui.label(
+                    muted("Backgrounds and auto-framing work with the phone browser.").small(),
+                );
             }
             ui.label(muted("Filter").small());
             let mut filter = s.filter;
-            let w = (ui.available_width() - 2.0 * 6.0) / 3.0;
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (f, name) in Filter::ALL {
-                    let on = filter == f;
-                    let text = RichText::new(name).small().strong().color(if on {
-                        Color32::WHITE
-                    } else {
-                        MUTED
-                    });
-                    let b = egui::Button::new(text)
-                        .fill(if on { PURPLE } else { RAISED })
-                        .corner_radius(9)
-                        .min_size(vec2(w, 30.0));
-                    if ui.add(b).clicked() {
-                        filter = f;
-                    }
-                }
-            });
+            chips(ui, &mut filter, Filter::ALL);
             if filter != s.filter {
                 self.save(|s| s.filter = filter);
             }
@@ -808,7 +824,7 @@ impl App {
         card(ui, |ui| {
             ui.label(RichText::new("Presets").strong());
             ui.label(
-                muted("Save the zoom, filter, effects and mirror; switch with Ctrl+Alt+F1–F3.")
+                muted("Save the zoom, filter, background, framing and mirror; switch with Ctrl+Alt+F1–F3.")
                     .small(),
             );
             let presets = lock(&sh.settings).presets.clone();
@@ -824,8 +840,11 @@ impl App {
                                 .find(|f| f.0 == p.filter)
                                 .map_or("", |f| f.1);
                             let mut parts = vec![format!("{:.1}×", p.zoom), filter.to_string()];
-                            if p.blur {
-                                parts.push("blur".into());
+                            if let Some(bg) = crate::settings::BACKGROUNDS
+                                .get(p.background as usize)
+                                .filter(|_| p.background > 0)
+                            {
+                                parts.push(bg.to_lowercase());
                             }
                             if p.framing {
                                 parts.push("framing".into());

@@ -38,19 +38,32 @@ pub struct Settings {
     pub allowed_phones: Vec<String>,
     /// Colour filter the PC applies to every frame.
     pub filter: Filter,
-    /// Phone-browser effects (run on the phone): background blur, auto-framing.
-    pub blur: bool,
+    /// Phone-browser effects (run on the phone): background (an index into
+    /// BACKGROUNDS: none, blur or a picture), auto-framing.
+    pub background: u8,
     pub framing: bool,
     /// Saved looks, "1".."3" (Ctrl+Alt+F1..F3).
     pub presets: std::collections::BTreeMap<String, Preset>,
 }
 
+/// What the phone page puts behind you; the index is what goes over the wire.
+pub const BACKGROUNDS: [&str; 7] = [
+    "None",
+    "Blur",
+    "Dark",
+    "Purple",
+    "Sunset",
+    "Lights",
+    "Green screen",
+];
+
 /// A saved look: what "Use" puts back.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
 pub struct Preset {
     pub zoom: f32,
     pub filter: Filter,
-    pub blur: bool,
+    pub background: u8,
     pub framing: bool,
     pub mirror: bool,
 }
@@ -117,7 +130,7 @@ impl Default for Settings {
             web_token: String::new(),
             allowed_phones: Vec::new(),
             filter: Filter::None,
-            blur: false,
+            background: 0,
             framing: false,
             presets: Default::default(),
         }
@@ -166,7 +179,7 @@ mod tests {
         let p = Preset {
             zoom: 2.0,
             filter: Filter::Warm,
-            blur: true,
+            background: 3,
             framing: false,
             mirror: true,
         };
@@ -178,5 +191,10 @@ mod tests {
         let partial: Settings = toml::from_str("fps = 60").unwrap();
         assert_eq!(partial.fps, 60);
         assert_eq!(partial.resolution, 720);
+        // 0.9 files (blur flag instead of a background) still load, keeping the link.
+        let old = "web_token = \"abc\"\nblur = true\n[presets.1]\nzoom = 2.0\nfilter = \"Warm\"\nblur = true\nframing = false\nmirror = false\n";
+        let old: Settings = toml::from_str(old).unwrap();
+        assert_eq!(old.web_token, "abc");
+        assert_eq!(old.presets["1"].zoom, 2.0);
     }
 }

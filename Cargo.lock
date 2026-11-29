@@ -1186,7 +1186,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "framebus"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "thiserror 2.0.21",
  "windows 0.58.0",
@@ -2629,7 +2629,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phone-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
@@ -2855,7 +2855,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "protocol"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2972,7 +2972,7 @@ dependencies = [
 
 [[package]]
 name = "receiver"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3984,14 +3984,14 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 
 [[package]]
 name = "vcam-dshow"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "vcam-mf"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "framebus",
  "windows 0.58.0",

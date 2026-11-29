@@ -60,7 +60,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.10';
+const PAGE_VERSION = '2026-11-29.11';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -306,7 +306,7 @@ function checkPerf() {
 // The files sit next to this page on GitHub Pages; the Wi-Fi page (served by the PC) loads
 // them from there too. They load the first time the PC turns an effect on.
 const MP = internet ? new URL('mp/', location.href).href : 'https://iamabood.github.io/FreeCam-Phone/mp/';
-const fx = { blur: false, framing: false, seg: null, face: null, loading: null, box: null, lastFace: 0, crop: null, img: null };
+const fx = { bg: 0, framing: false, seg: null, face: null, loading: null, box: null, lastFace: 0, crop: null, img: null };
 const maskCanvas = document.createElement('canvas'), mctx = maskCanvas.getContext('2d');
 const person = document.createElement('canvas'), pctx = person.getContext('2d');
 const tiny = document.createElement('canvas'), tctx = tiny.getContext('2d');
@@ -360,13 +360,16 @@ function drawOutput(now) {
   } else {
     fx.crop = null;
   }
-  if (!(fx.blur && fx.seg)) {
+  if (!(fx.bg && fx.seg)) {
     ctx.drawImage(v, sx, sy, sw, sh, 0, 0, cw, ch);
     return;
   }
-  // Background: a real blur where the browser has one (drawn a bit oversize so the edges
-  // don't darken); elsewhere shrink and stretch back up, which works on every phone.
-  if (typeof ctx.filter === 'string') {
+  // Background: a picture, or a real blur where the browser has one (drawn a bit oversize
+  // so the edges don't darken); elsewhere shrink and stretch back up, which works on every phone.
+  if (fx.bg >= 2 && fx.bg <= 6) {
+    paintBackground(fx.bg, cw, ch);
+    ctx.drawImage(bgCanvas, 0, 0);
+  } else if (typeof ctx.filter === 'string') {
     const r = Math.round(cw / 70), pad = r * 2;
     ctx.filter = `blur(${r}px)`;
     ctx.drawImage(v, sx, sy, sw, sh, -pad, -pad, cw + 2 * pad, ch + 2 * pad);
@@ -404,6 +407,45 @@ function drawOutput(now) {
   ctx.drawImage(person, 0, 0);
 }
 
+// The pictures behind you (the PC's Background buttons), drawn here so nothing is
+// downloaded; repainted only when the picture or the size changes.
+const bgCanvas = document.createElement('canvas'), bctx = bgCanvas.getContext('2d');
+let bgKey = '';
+function paintBackground(n, w, h) {
+  const k = `${n}:${w}x${h}`;
+  if (k === bgKey) return;
+  bgKey = k; bgCanvas.width = w; bgCanvas.height = h;
+  const linear = (x1, y1, colours) => {
+    const g = bctx.createLinearGradient(0, 0, x1, y1);
+    colours.forEach((c, i) => g.addColorStop(i / (colours.length - 1), c));
+    return g;
+  };
+  const glow = (x, y, r, inner, outer) => {
+    const g = bctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, inner); g.addColorStop(1, outer);
+    return g;
+  };
+  const big = Math.max(w, h);
+  bctx.fillStyle = {
+    2: glow(w / 2, h * 0.4, big * 0.75, '#3a3d4a', '#101116'),         // Dark: soft studio grey
+    3: linear(w, h, ['#1d1540', '#4b2fa8', '#8b6cff']),               // Purple
+    4: linear(0, h, ['#ffb46b', '#ff6a7f', '#5a2f8f']),               // Sunset
+    5: linear(0, h, ['#0e1226', '#1b1f3d']),                           // Lights (dots below)
+    6: '#00b140',                                                      // Green screen, for OBS keying
+  }[n];
+  bctx.fillRect(0, 0, w, h);
+  if (n === 5) { // out-of-focus lights; a fixed seed so they don't jump on resize
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const colours = ['255,210,122', '255,143,177', '143,211,255', '185,168,255'];
+    for (let i = 0; i < 45; i++) {
+      const x = rnd() * w, y = rnd() * h, r = big * (0.02 + rnd() * 0.06), c = colours[i % 4];
+      bctx.fillStyle = glow(x, y, r, `rgba(${c},${0.25 + rnd() * 0.35})`, `rgba(${c},0)`);
+      bctx.beginPath(); bctx.arc(x, y, r, 0, Math.PI * 2); bctx.fill();
+    }
+  }
+}
+
 function onChunk(chunk) {
   const b = new Uint8Array(9 + chunk.byteLength), d = new DataView(b.buffer);
   d.setBigUint64(0, BigInt(Math.max(0, chunk.timestamp)), true);
@@ -431,9 +473,9 @@ async function control(d) {
       case 7: await track.applyConstraints({ advanced: [{ zoom: d.getFloat32(1, true) }] }); break;
       case 8: mic.on = d.getUint8(1) !== 0; break;
       case 10: // effects (blur, auto-framing); the engine loads the first time one is on
-        fx.blur = d.getUint8(1) !== 0;
+        fx.bg = d.getUint8(1); // 0 none, 1 blur, 2.. a picture (paintBackground)
         fx.framing = d.getUint8(2) !== 0;
-        if (fx.blur || fx.framing) loadFx();
+        if (fx.bg || fx.framing) loadFx();
         break;
       case 9: forceKey = true; break; // over WebRTC the PC asks the video track itself
       // Focus and mic aren't reliably exposed to web pages.

@@ -60,7 +60,9 @@ pub enum Control {
     /// Phone-browser effects (added in 0.8; only sent to browser sessions, since
     /// older phone apps reject unknown controls).
     Effects {
-        blur: bool,
+        /// 0 = none, 1 = blur, 2.. = a picture the page draws (0.10; older pages,
+        /// which read this byte as "blur on", blur instead).
+        background: u8,
         framing: bool,
     },
 }
@@ -197,9 +199,10 @@ impl Packet {
                 }
                 Control::Mic(on) => p.extend_from_slice(&[8, *on as u8]),
                 Control::RequestKeyframe => p.push(9),
-                Control::Effects { blur, framing } => {
-                    p.extend_from_slice(&[10, *blur as u8, *framing as u8])
-                }
+                Control::Effects {
+                    background,
+                    framing,
+                } => p.extend_from_slice(&[10, *background, *framing as u8]),
             },
             Packet::Stats(s) => {
                 p.extend_from_slice(&s.fps.to_le_bytes());
@@ -270,7 +273,7 @@ impl Packet {
                 8 => Control::Mic(r.u8()? != 0),
                 9 => Control::RequestKeyframe,
                 10 => Control::Effects {
-                    blur: r.u8()? != 0,
+                    background: r.u8()?,
                     framing: r.u8()? != 0,
                 },
                 t => return Err(Error::UnknownControl(t)),
@@ -432,7 +435,7 @@ mod tests {
             Control::Mic(false),
             Control::RequestKeyframe,
             Control::Effects {
-                blur: true,
+                background: 4,
                 framing: false,
             },
         ] {

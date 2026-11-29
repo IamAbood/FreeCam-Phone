@@ -138,7 +138,7 @@ impl Shared {
         }
         let s = lock(&self.settings).clone();
         self.send(Control::Effects {
-            blur: s.blur,
+            background: s.background,
             framing: s.framing,
         });
     }
@@ -146,7 +146,7 @@ impl Shared {
     pub fn toggle_blur(&self) {
         {
             let mut s = lock(&self.settings);
-            s.blur = !s.blur;
+            s.background = if s.background == 0 { 1 } else { 0 };
             s.save();
         }
         self.send_effects();
@@ -160,7 +160,7 @@ impl Shared {
         let p = crate::settings::Preset {
             zoom,
             filter: s.filter,
-            blur: s.blur,
+            background: s.background,
             framing: s.framing,
             mirror: s.mirror,
         };
@@ -177,7 +177,8 @@ impl Shared {
             let Some(p) = s.presets.get(&n.to_string()).copied() else {
                 return;
             };
-            (s.filter, s.blur, s.framing, s.mirror) = (p.filter, p.blur, p.framing, p.mirror);
+            (s.filter, s.background, s.framing, s.mirror) =
+                (p.filter, p.background, p.framing, p.mirror);
             s.save();
             p
         };
