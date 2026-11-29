@@ -326,19 +326,35 @@ async function unseal(b) {
 function connectBroker() { // the first broker that answers, or an error within 12 s
   return new Promise((resolve, reject) => {
     let left = BROKERS.length, done = false;
-    const fail = () => { if (!done) { done = true; reject(new Error("Can't reach the connection servers from this network.")); } };
+    const why = BROKERS.map(() => 'no answer');
+    // Say what happened with each server, so a blocked network can be told apart from an outage.
+    const fail = () => {
+      if (done) return;
+      done = true;
+      const names = BROKERS.map((b, i) => new URL(b.url).hostname.split('.').slice(-2, -1)[0] + ': ' + why[i]);
+      reject(new Error("Can't reach the connection servers from this network (" + names.join(', ') + ')' + (navigator.onLine ? '' : ', phone offline') + '.'));
+    };
     const timer = setTimeout(fail, 12000);
-    for (const b of BROKERS) {
-      const c = mqtt.connect(b.url, { connectTimeout: 10000, reconnectPeriod: 0, clean: true, username: b.username, password: b.password });
+    BROKERS.forEach((b, i) => {
+      let c;
+      try {
+        c = mqtt.connect(b.url, { connectTimeout: 10000, reconnectPeriod: 0, clean: true, username: b.username, password: b.password });
+      } catch (e) { why[i] = 'error ' + (e.message || e); if (--left === 0) fail(); return; }
       let out = false;
-      const gone = () => { if (out) return; out = true; c.end(true); if (--left === 0) fail(); };
+      const t0 = performance.now();
+      // Fast = name blocked or refused (DNS filter, ad-blocker); ~10 s = connection silently dropped.
+      const gone = reason => {
+        if (out) return;
+        out = true; why[i] = reason + ' ' + ((performance.now() - t0) / 1000).toFixed(1) + 's';
+        c.end(true); if (--left === 0) fail();
+      };
       c.on('connect', () => {
         if (done) { c.end(true); return; }
         done = true; clearTimeout(timer); resolve(c);
       });
-      c.on('error', gone);
-      c.on('close', () => { if (!done) gone(); });
-    }
+      c.on('error', e => gone('error ' + ((e && (e.message || e.code)) || '?').toString().slice(0, 40)));
+      c.on('close', () => { if (!done) gone('closed'); });
+    });
   });
 }
 
