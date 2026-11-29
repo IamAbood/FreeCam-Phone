@@ -31,6 +31,13 @@ const DANGER_BG: Color32 = Color32::from_rgb(0x3a, 0x1d, 0x26);
 const ON_LIGHT: Color32 = Color32::from_rgb(0x1c, 0x16, 0x40);
 
 pub const CREDIT: &str = "Made by Abdulkareem";
+pub const LINKEDIN: &str = "https://www.linkedin.com/in/abdulkareem-alsaou/";
+
+/// "Made by Abdulkareem", opening his LinkedIn profile.
+fn credit(ui: &mut egui::Ui, text: RichText) {
+    ui.hyperlink_to(text, LINKEDIN)
+        .on_hover_text("Abdulkareem on LinkedIn");
+}
 
 enum TrayMsg {
     Show,
@@ -923,7 +930,10 @@ impl App {
         card(ui, |ui| {
             ui.label(RichText::new("About").strong());
             ui.label(format!("FreeCam {}", crate::update::VERSION));
-            ui.label(muted(CREDIT));
+            credit(
+                ui,
+                RichText::new(CREDIT).color(Color32::from_rgb(0xb9, 0xa8, 0xff)),
+            );
         });
         self.apply(s);
     }
@@ -1253,7 +1263,12 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(muted(CREDIT).small());
+                    credit(
+                        ui,
+                        RichText::new(CREDIT)
+                            .small()
+                            .color(Color32::from_rgb(0xb9, 0xa8, 0xff)),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(muted(format!("Version {}", crate::update::VERSION)).small());
                     });
