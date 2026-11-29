@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- Only this page's own script and the two signalling brokers; nothing else can load or connect. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io https://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>FreeCam Phone</title>
 <style>
@@ -325,6 +325,25 @@ async function seal(bytes) { // nonce (12) || AES-256-GCM(ciphertext + tag)
 async function unseal(b) {
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, aesKey, b.slice(12)));
 }
+// Tells "WebSockets are blocked here" apart from "these servers are blocked here":
+// this site, a plain HTTPS request to the port-443 server, and a bare WebSocket to it.
+async function probe() {
+  const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r('no answer'), ms))]);
+  const get = url => within(fetch(url, { mode: 'no-cors', cache: 'no-store' }).then(() => 'ok', () => 'failed'), 8000);
+  const [site, https, ws] = await Promise.all([
+    get('mqtt.LICENSE.md'),
+    get('https://public.cloud.shiftr.io/'),
+    within(new Promise(r => {
+      try {
+        const w = new WebSocket('wss://public.cloud.shiftr.io', 'mqtt');
+        w.onopen = () => { w.close(); r('ok'); };
+        w.onerror = () => r('failed');
+      } catch (e) { r('not allowed'); }
+    }), 8000),
+  ]);
+  return `internet ${site}, https ${https}, websocket ${ws}`;
+}
+
 function connectBroker() { // the first broker that answers, or an error within 12 s
   return new Promise((resolve, reject) => {
     let left = BROKERS.length, done = false;
@@ -334,7 +353,7 @@ function connectBroker() { // the first broker that answers, or an error within 
       if (done) return;
       done = true;
       const names = BROKERS.map((b, i) => new URL(b.url).hostname.split('.').slice(-2, -1)[0] + ': ' + why[i]);
-      reject(new Error("Can't reach the connection servers from this network (" + names.join(', ') + ')' + (navigator.onLine ? '' : ', phone offline') + '.'));
+      probe().then(p => reject(new Error("Can't reach the connection servers from this network (" + names.join(', ') + '; test: ' + p + ')' + (navigator.onLine ? '' : ', phone offline') + '.')));
     };
     const timer = setTimeout(fail, 12000);
     BROKERS.forEach((b, i) => {
