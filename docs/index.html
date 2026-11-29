@@ -277,7 +277,11 @@ function connect() {
   ws.binaryType = 'arraybuffer';
   rx = new Uint8Array(0);
   ws.onopen = () => { status('Connected: streaming to your PC'); sendHello(); controls = controls.then(makeEncoder); };
-  ws.onclose = () => { status('Waiting for the PC app… ' + askHint); setTimeout(connect, 2000); };
+  ws.onclose = e => {
+    if (e.reason === 'reload') { location.reload(); return; } // the PC app expects a newer page
+    status('Waiting for the PC app… ' + askHint);
+    setTimeout(connect, 2000);
+  };
   ws.onmessage = e => feed(e.data);
 }
 
@@ -373,6 +377,7 @@ async function connectRtc() {
           const i = m.indexOf('\n');
           if (m.slice(0, i) !== id) return;
           const body = m.slice(i + 1);
+          if (body.startsWith('!This page is out of date')) { location.reload(); return; }
           if (body[0] === '!') reject(new Error(body.slice(1))); else resolve(body);
         } catch (e) {}
       });

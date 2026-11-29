@@ -353,7 +353,10 @@ impl App {
     fn approval_prompt(&mut self, ctx: &egui::Context, a: &crate::conn::Approval) {
         if self.asked.as_deref() != Some(a.device.as_str()) {
             self.asked = Some(a.device.clone());
+            // Bring the window back from the tray or the taskbar so the question is seen.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Critical,
             ));

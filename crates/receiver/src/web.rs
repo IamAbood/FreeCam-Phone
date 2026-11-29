@@ -18,7 +18,8 @@ use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
-use tungstenite::protocol::Role;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role};
 use tungstenite::{Message, WebSocket};
 
 pub const PORT: u16 = 47810;
@@ -243,9 +244,17 @@ fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared) -> Result<()
     let token = lock(&shared.settings).web_token.clone();
     match (path, ws_key) {
         ("/", _) => respond(&mut tls, "200 OK", "text/html; charset=utf-8", PAGE)?,
-        ("/ws", Some(key))
-            if same(&param("k"), &token) && approve(shared, &param("d"), &param("n")) =>
-        {
+        ("/ws", Some(key)) if same(&param("k"), &token) => {
+            // A page from before 0.5.1 sends no phone id: tell it to reload, don't stay silent.
+            let outdated = param("d").is_empty();
+            if !outdated && !approve(shared, &param("d"), &param("n")) {
+                return Ok(respond(
+                    &mut tls,
+                    "403 Forbidden",
+                    "text/plain",
+                    "not allowed",
+                )?);
+            }
             write!(
                 tls,
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -253,7 +262,17 @@ fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared) -> Result<()
                 tungstenite::handshake::derive_accept_key(key.as_bytes())
             )?;
             tls.flush()?;
-            bridge(shared, WebSocket::from_raw_socket(tls, Role::Server, None))?;
+            let mut ws = WebSocket::from_raw_socket(tls, Role::Server, None);
+            if outdated {
+                let reason = CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "reload".into(),
+                };
+                let _ = ws.close(Some(reason));
+                let _ = ws.flush();
+                return Ok(());
+            }
+            bridge(shared, ws)?;
         }
         ("/ws", _) => respond(&mut tls, "403 Forbidden", "text/plain", "not allowed")?,
         _ => respond(&mut tls, "404 Not Found", "text/plain", "not found")?,

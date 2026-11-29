@@ -71,6 +71,9 @@ struct Signal {
 
 static SIGNAL: OnceLock<Arc<Signal>> = OnceLock::new();
 
+/// Told to an out-of-date page; newer pages reload themselves when they see it.
+pub(crate) const RELOAD: &str = "This page is out of date. Reload it.";
+
 /// Offers older than this (or this far in the future) are replays and get ignored.
 const FRESH_MS: u64 = 10 * 60 * 1000;
 
@@ -176,24 +179,13 @@ impl Signal {
         };
         let text = String::from_utf8_lossy(&plain);
         let mut parts = text.splitn(5, '\n');
-        let (Some(id), Some(ts), Some(device), Some(label), Some(sdp)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
-            return;
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        if ts
-            .parse::<u64>()
-            .map_or(true, |t| t.abs_diff(now) > FRESH_MS)
-        {
-            return; // a replayed (recorded) offer, or a phone clock that's way off
-        }
+        let id = parts.next().unwrap_or_default();
+        let (ts, device, label, sdp) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
         {
             let mut seen = lock(&self.seen);
             if id.is_empty() || seen.iter().any(|s| s == id) {
@@ -204,7 +196,20 @@ impl Signal {
                 seen.pop_front();
             }
         }
-        let body = if !approve(&self.shared, device, label) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        // Errors are answered, not dropped, so the phone can say what's wrong.
+        // (Only someone with the link's key can read them, and they reveal nothing.)
+        let body = if ts.parse::<u64>().is_err() {
+            format!("!{RELOAD}") // a page from before 0.5.1 (no time or phone id)
+        } else if ts
+            .parse::<u64>()
+            .map_or(true, |t| t.abs_diff(now) > FRESH_MS)
+        {
+            // A replayed (recorded) offer, or a phone clock that's way off.
+            "!Your phone's clock doesn't match this PC's. Turn on automatic date and time on the phone.".to_string()
+        } else if !approve(&self.shared, device, label) {
             "!Not allowed on the PC. Tap Allow there when it asks.".to_string()
         } else {
             match answer(self.shared.clone(), sdp) {
