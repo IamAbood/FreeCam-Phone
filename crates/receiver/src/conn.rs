@@ -44,6 +44,9 @@ pub struct State {
     /// URL for the phone browser (empty when offline); web_error says why it's down.
     pub web_url: String,
     pub web_error: Option<String>,
+    /// Internet mode (remote.rs): a signalling broker is reachable; last error.
+    pub remote_ready: bool,
+    pub remote_error: Option<String>,
     pub video_size: (usize, usize),
 }
 
@@ -244,7 +247,7 @@ fn manager(shared: Arc<Shared>) {
             Target::Wifi(name, a) => (*a, format!("Wi-Fi ({name}, {a})")),
             Target::Browser(port) => (
                 SocketAddr::from(([127, 0, 0, 1], *port)),
-                "Wi-Fi (browser)".into(),
+                "the phone browser".into(),
             ),
         };
         set_status(&shared, format!("Connecting via {via}…"));

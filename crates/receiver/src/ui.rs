@@ -28,6 +28,8 @@ pub struct App {
     zoom: f32,
     mic: bool,
     audio_devices: Vec<String>,
+    /// Phone-browser QR: internet link (remote.rs) instead of the Wi-Fi one.
+    internet: bool,
 }
 
 /// A simple generated icon: blue disc with a white lens.
@@ -64,6 +66,7 @@ impl App {
             tray_rx,
             quitting: false,
             torch: false,
+            internet: false,
             ev: 0,
             zoom: 1.0,
             mic: true,
@@ -100,9 +103,15 @@ impl App {
         self.update_banner(ui);
         ui.label(&st.status);
         if connected {
+            // Internet-mode frames aren't on the phone's clock, so no latency there (0).
+            let lat = if st.latency_ms > 0.0 {
+                format!("Latency {:.0} ms · ", st.latency_ms)
+            } else {
+                String::new()
+            };
             ui.label(format!(
-                "Latency {:.0} ms · {:.0} fps · {}x{}",
-                st.latency_ms, st.fps, st.video_size.0, st.video_size.1
+                "{lat}{:.0} fps · {}x{}",
+                st.fps, st.video_size.0, st.video_size.1
             ));
             if let Some(s) = &st.stats {
                 ui.label(format!("Phone: {:.0} fps, {} kbps", s.fps, s.bitrate_kbps));
@@ -151,19 +160,39 @@ impl App {
 
         egui::CollapsingHeader::new("Phone browser (no app)")
             .default_open(true)
-            .show(ui, |ui| match (&st.web_error, st.web_url.as_str()) {
-                (Some(e), _) => {
-                    ui.weak(e);
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.internet, false, "Same Wi-Fi");
+                    ui.selectable_value(&mut self.internet, true, "Anywhere (internet)");
+                });
+                if self.internet {
+                    let url = format!("{}#{}", crate::remote::PAGE, lock(&self.shared.settings).web_token);
+                    qr(ui, &url);
+                    ui.add(egui::Label::new(egui::RichText::new(&url).monospace().small()).selectable(true));
+                    if let Some(e) = &st.remote_error {
+                        ui.colored_label(egui::Color32::from_rgb(230, 120, 80), e);
+                    }
+                    ui.weak(if st.remote_ready {
+                        "Scan with the phone's camera. Works on any network, Wi-Fi or mobile data (some mobile networks block direct links)."
+                    } else {
+                        "Connecting to the internet servers…"
+                    });
+                    return;
                 }
-                (None, "") => {
-                    ui.weak("Not available: this PC has no network connection.");
-                }
-                (None, url) => {
-                    qr(ui, url);
-                    ui.add(egui::Label::new(egui::RichText::new(url).monospace().small()).selectable(true));
-                    ui.weak(
-                        "Scan with the phone's camera. The first time, the browser warns that the connection isn't private (this PC made its own certificate): tap Advanced, then Proceed.",
-                    );
+                match (&st.web_error, st.web_url.as_str()) {
+                    (Some(e), _) => {
+                        ui.weak(e);
+                    }
+                    (None, "") => {
+                        ui.weak("Not available: this PC has no network connection.");
+                    }
+                    (None, url) => {
+                        qr(ui, url);
+                        ui.add(egui::Label::new(egui::RichText::new(url).monospace().small()).selectable(true));
+                        ui.weak(
+                            "Scan with the phone's camera. The first time, the browser warns that the connection isn't private (this PC made its own certificate): tap Advanced, then Proceed.",
+                        );
+                    }
                 }
             });
         ui.separator();

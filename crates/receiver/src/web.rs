@@ -22,7 +22,8 @@ use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 pub const PORT: u16 = 47810;
-const PAGE: &str = include_str!("web.html");
+/// One page for both modes; it also lives on GitHub Pages for internet mode (remote.rs).
+const PAGE: &str = include_str!("../../../docs/index.html");
 
 type Tls = StreamOwned<ServerConnection, TcpStream>;
 
@@ -67,17 +68,21 @@ pub fn spawn(shared: Arc<Shared>) {
 }
 
 fn new_token() -> Result<String> {
-    let mut b = [0u8; 16];
+    Ok(random::<16>()?.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
     rustls::crypto::ring::default_provider()
         .secure_random
         .fill(&mut b)
         .map_err(|_| anyhow!("no secure random source"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(b)
 }
 
 /// The address other LAN devices reach this PC on. Connecting a UDP socket
 /// sends no packets; it only asks the OS which local address routes off-box.
-fn lan_ip() -> Option<IpAddr> {
+pub(crate) fn lan_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("8.8.8.8:80").ok()?;
     let ip = s.local_addr().ok()?.ip();

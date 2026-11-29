@@ -22,6 +22,10 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 qrcode = { version = "0.15.0", default-features = false }
+str0m = { version = "0.25.0", default-features = false, features = ["rust-crypto", "wincrypto"] }
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+aes-gcm = "0.11.1"
+sha2 = "0.11.1"
 
 [dependencies.windows]
 version = "0.58"

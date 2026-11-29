@@ -29,6 +29,8 @@ The Windows app shows a QR code under **Phone browser (no app)**. Scan it with t
 - Supports switching cameras, resolution, frame rate, torch and zoom (where the phone's browser exposes them). Tap-to-focus, exposure and the microphone need the app.
 - The URL contains a secret token, so other devices on the network can't stream into your camera. The installer opens TCP port 47810 for private networks only.
 
+**Anywhere (internet):** switch the QR code to *Anywhere (internet)* to use a phone that isn't on the PC's Wi-Fi (another network or mobile data). The page then loads from GitHub Pages (no certificate warning), and the phone and PC swap a WebRTC offer/answer through public MQTT brokers (`broker.emqx.io`, `broker.hivemq.com`). Those messages are encrypted with a key from the secret after `#` in the link, which browsers never send to any server; the video itself goes straight from phone to PC. There is no relay server yet, so networks that block direct connections (some mobile carriers) won't connect.
+
 ### Microphone
 
 Windows only lets kernel drivers create microphone devices. FreeCam Phone therefore plays the phone mic into a virtual audio cable:
@@ -79,7 +81,7 @@ AudioRecord 48k mono ────────┤  TCP       ├─ mDNS browse /
                                           └─ WASAPI ─► CABLE Input
 ```
 
-A phone browser speaks the same protocol over a WebSocket: the receiver serves an HTTPS page (port 47810) that encodes H.264 with WebCodecs, and bridges each browser to a loopback port the connection manager treats like any phone.
+A phone browser speaks the same protocol over a WebSocket: the receiver serves an HTTPS page (port 47810) that encodes H.264 with WebCodecs, and bridges each browser to a loopback port the connection manager treats like any phone. In internet mode the same page (docs/index.html, also on GitHub Pages) streams a WebRTC video track instead, with the protocol packets on a data channel; `remote.rs` answers through the brokers with str0m and feeds the same loopback bridge.
 
 The wire protocol (`crates/protocol`) is one TCP connection carrying `[u8 type][u32 len][payload]` packets: Hello, VideoConfig, VideoFrame, AudioConfig, AudioFrame, Control, Stats, Ping/Pong. The phone is the server on port 47800 and advertises `_freecamphone._tcp`.
 
