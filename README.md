@@ -1,5 +1,7 @@
 # FreeCam Phone
 
+*Made by Abdulkareem.*
+
 Turn an Android phone into a webcam and microphone for Windows. Open source (MIT), with no accounts, no cloud and no telemetry. Video stays on your LAN or USB cable.
 
 - **FreeCam Phone Camera** shows up as a webcam in the Windows Camera app, browsers, Zoom/Teams and OBS.

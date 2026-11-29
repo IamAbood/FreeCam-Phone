@@ -258,10 +258,7 @@ fn manager(shared: Arc<Shared>) {
                 )
             }
             Target::Wifi(name, a) => (*a, format!("Wi-Fi ({name}, {a})")),
-            Target::Browser(port) => (
-                SocketAddr::from(([127, 0, 0, 1], *port)),
-                "the phone browser".into(),
-            ),
+            Target::Browser(port) => (SocketAddr::from(([127, 0, 0, 1], *port)), String::new()),
         };
         set_status(&shared, format!("Connecting via {via}…"));
         let started = Instant::now();
@@ -342,8 +339,17 @@ fn read_loop(shared: &Arc<Shared>, s: &mut TcpStream, via: &str) -> Result<()> {
         match read_packet(s)? {
             Packet::Hello { name, .. } => {
                 let mut st = lock(&shared.state);
-                st.connected = Some(format!("{name} via {via}"));
-                st.status = format!("Connected to {name} via {via}");
+                // Phone browsers have no transport worth naming ("Phone browser connected").
+                let (connected, status) = if via.is_empty() {
+                    (name.clone(), format!("{name} connected"))
+                } else {
+                    (
+                        format!("{name} via {via}"),
+                        format!("Connected to {name} via {via}"),
+                    )
+                };
+                st.connected = Some(connected);
+                st.status = status;
                 drop(st);
                 shared.repaint();
             }

@@ -12,7 +12,7 @@
 AppId={{9C3A2E61-4F0B-4C55-9B7E-6F2D3E1A0C11}
 AppName=FreeCam Phone
 AppVersion={#AppVersion}
-AppPublisher=FreeCam Phone contributors
+AppPublisher=Abdulkareem
 DefaultDirName={autopf}\FreeCam Phone
 DefaultGroupName=FreeCam Phone
 ; Registering the camera DLLs writes HKLM, so the installer needs admin.
