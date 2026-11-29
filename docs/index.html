@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- Only this page's own script and the two signalling brokers; nothing else can load or connect. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>FreeCam Phone</title>
 <style>
@@ -286,7 +286,12 @@ function connect() {
 }
 
 // ---------------------------------------------------------------- internet
-const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+// Public brokers; the last one is on port 443, which networks that block other ports still allow.
+const BROKERS = [
+  { url: 'wss://broker.emqx.io:8084/mqtt' },
+  { url: 'wss://broker.hivemq.com:8884/mqtt' },
+  { url: 'wss://public.cloud.shiftr.io', username: 'public', password: 'public' },
+];
 let aesKey, topic;
 
 function loadMqtt() {
@@ -318,22 +323,31 @@ async function seal(bytes) { // nonce (12) || AES-256-GCM(ciphertext + tag)
 async function unseal(b) {
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, aesKey, b.slice(12)));
 }
-function connectBroker() { // the first broker that answers
+function connectBroker() { // the first broker that answers, or an error within 12 s
   return new Promise((resolve, reject) => {
     let left = BROKERS.length, done = false;
-    for (const url of BROKERS) {
-      const c = mqtt.connect(url, { connectTimeout: 8000, reconnectPeriod: 0, clean: true });
-      c.on('connect', () => { if (done) { c.end(true); return; } done = true; resolve(c); });
-      c.on('error', () => { c.end(true); if (--left === 0 && !done) reject(new Error("Can't reach the connection servers. Check your internet.")); });
+    const fail = () => { if (!done) { done = true; reject(new Error("Can't reach the connection servers from this network.")); } };
+    const timer = setTimeout(fail, 12000);
+    for (const b of BROKERS) {
+      const c = mqtt.connect(b.url, { connectTimeout: 10000, reconnectPeriod: 0, clean: true, username: b.username, password: b.password });
+      let out = false;
+      const gone = () => { if (out) return; out = true; c.end(true); if (--left === 0) fail(); };
+      c.on('connect', () => {
+        if (done) { c.end(true); return; }
+        done = true; clearTimeout(timer); resolve(c);
+      });
+      c.on('error', gone);
+      c.on('close', () => { if (!done) gone(); });
     }
   });
 }
 
 async function connectRtc() {
   try {
-    status('Connecting to your PC over the internet…');
+    status('Loading…');
     await loadMqtt();
     await derive();
+    status('Reaching the connection servers…');
     mq = await connectBroker();
     rx = new Uint8Array(0); lastBytes = 0;
     pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });

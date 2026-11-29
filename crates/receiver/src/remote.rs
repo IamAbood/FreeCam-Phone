@@ -38,7 +38,14 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 
 /// The phone page, served by GitHub Pages from docs/ in the repository.
 pub const PAGE: &str = "https://iamabood.github.io/FreeCam-Phone/";
-const BROKERS: &[(&str, u16)] = &[("broker.emqx.io", 8883), ("broker.hivemq.com", 8883)];
+/// (host, port, login). The page reaches the same brokers over WebSockets; the last
+/// one takes browsers on port 443, for phone networks that block other ports.
+type Login = Option<(&'static str, &'static str)>;
+const BROKERS: &[(&str, u16, Login)] = &[
+    ("broker.emqx.io", 8883, None),
+    ("broker.hivemq.com", 8883, None),
+    ("public.cloud.shiftr.io", 8883, Some(("public", "public"))),
+];
 const STUN: &[&str] = &["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
 
 /// Topic and key, both derived from the link secret (they change with "New link").
@@ -97,9 +104,9 @@ pub fn spawn(shared: Arc<Shared>) {
             online: AtomicUsize::new(0),
         })
     });
-    for (i, &(host, port)) in BROKERS.iter().enumerate() {
+    for (i, &(host, port, login)) in BROKERS.iter().enumerate() {
         let (sig, tls) = (sig.clone(), tls.clone());
-        thread::spawn(move || sig.broker_loop(i, host, port, tls));
+        thread::spawn(move || sig.broker_loop(i, host, port, login, tls));
     }
 }
 
@@ -131,12 +138,16 @@ impl Signal {
         i: usize,
         host: &'static str,
         port: u16,
+        login: Login,
         tls: TlsConfiguration,
     ) {
         loop {
             let id = random::<8>().map_or_else(|_| "fc".into(), |b| format!("fc{}", hex(&b)));
             let mut opts = MqttOptions::new(id, host, port);
             opts.set_keep_alive(Duration::from_secs(30));
+            if let Some((user, pass)) = login {
+                opts.set_credentials(user, pass);
+            }
             opts.set_transport(Transport::tls_with_config(tls.clone()));
             let (client, mut conn) = Client::new(opts, 16);
             let mut up = false;
