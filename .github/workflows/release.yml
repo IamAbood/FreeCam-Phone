@@ -57,5 +57,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 0.x builds are marked pre-release until verified on real hardware.
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "FreeCam Phone $GITHUB_REF_NAME" --generate-notes
