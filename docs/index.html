@@ -57,7 +57,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.8';
+const PAGE_VERSION = '2026-11-29.9';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -185,10 +185,15 @@ async function sendStats() {
 
 async function startCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: { ideal: facing }, width: { ideal: width() }, height: { ideal: height }, frameRate: { ideal: fps } },
-  });
+  // A minimum frame rate stops the camera from slowing down (and smearing motion) to
+  // gather light indoors; cameras that can't promise it get the plain request.
+  const video = min => ({ facingMode: { ideal: facing }, width: { ideal: width() }, height: { ideal: height }, frameRate: min ? { ideal: fps, min: Math.min(24, fps) } : { ideal: fps } });
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: video(true) });
+  } catch (e) {
+    if (e.name !== 'OverconstrainedError' && e.name !== 'ConstraintNotSatisfiedError') throw e;
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: video(false) });
+  }
   track = stream.getVideoTracks()[0];
   v.srcObject = stream;
   await v.play().catch(() => {});
