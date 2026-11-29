@@ -13,11 +13,13 @@
   video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
   #bar { display: flex; gap: 12px; align-items: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   #status { flex: 1; }
+  #err { padding: 0 16px 8px; color: #ffb38a; font-size: 14px; user-select: text; }
   button { font: inherit; padding: 10px 18px; border: 0; border-radius: 8px; background: #1e6ee6; color: #fff; }
 </style>
 </head>
 <body>
 <video id="v" playsinline muted autoplay></video>
+<div id="err" hidden></div>
 <div id="bar"><span id="status">Starting camera…</span><button id="go" hidden>Start camera</button></div>
 <script>
 // Speaks the FreeCam Phone wire protocol ([u8 type][u32 len LE][payload]) to the PC app.
@@ -387,7 +389,7 @@ async function connectRtc() {
     const conn = pc;
     pc.onconnectionstatechange = () => {
       const s = conn.connectionState;
-      if (s === 'connected') { if (mq) { mq.end(true); mq = null; } tune(); }
+      if (s === 'connected') { if (mq) { mq.end(true); mq = null; } $('err').hidden = true; tune(); }
       if (s === 'failed') retryRtc("Couldn't reach your PC directly (this network blocks it). Retrying…");
       if (s === 'disconnected' || s === 'closed') retryRtc('Waiting for the PC app…');
     };
@@ -431,6 +433,8 @@ async function connectRtc() {
 }
 
 function retryRtc(msg) {
+  // Keep the last problem on screen (the status line moves on when it retries).
+  if (msg !== 'Waiting for the PC app…') { $('err').textContent = 'Last problem: ' + msg; $('err').hidden = false; }
   if (pc) { pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; }
   if (mq) { mq.end(true); mq = null; }
   dc = null; sender = null;
