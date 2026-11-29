@@ -41,6 +41,18 @@ pub struct Settings {
     /// Phone-browser effects (run on the phone): background blur, auto-framing.
     pub blur: bool,
     pub framing: bool,
+    /// Saved looks, "1".."3" (Ctrl+Alt+F1..F3).
+    pub presets: std::collections::BTreeMap<String, Preset>,
+}
+
+/// A saved look: what "Use" puts back.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Preset {
+    pub zoom: f32,
+    pub filter: Filter,
+    pub blur: bool,
+    pub framing: bool,
+    pub mirror: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -107,6 +119,7 @@ impl Default for Settings {
             filter: Filter::None,
             blur: false,
             framing: false,
+            presets: Default::default(),
         }
     }
 }
@@ -145,12 +158,21 @@ mod tests {
 
     #[test]
     fn toml_round_trip_and_defaults() {
-        let s = Settings {
+        let mut s = Settings {
             mirror: true,
             backend: Backend::Both,
             ..Default::default()
         };
+        let p = Preset {
+            zoom: 2.0,
+            filter: Filter::Warm,
+            blur: true,
+            framing: false,
+            mirror: true,
+        };
+        s.presets.insert("2".into(), p);
         let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.presets.get("2"), Some(&p));
         assert!(back.mirror);
         assert_eq!(back.backend, Backend::Both);
         let partial: Settings = toml::from_str("fps = 60").unwrap();

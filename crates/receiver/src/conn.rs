@@ -61,6 +61,8 @@ pub struct State {
     /// Recently denied phones, ignored for a minute so they can't nag.
     pub denied: Vec<(String, std::time::Instant)>,
     pub video_size: (usize, usize),
+    /// Frame rate the phone says it sends.
+    pub video_fps: u8,
     /// Privacy pause: apps see a "Be right back" card while the phone keeps streaming.
     pub paused: bool,
     /// Camera state the UI and hotkeys both change (mirrored to the phone).
@@ -149,6 +151,38 @@ impl Shared {
         }
         self.send_effects();
         self.repaint();
+    }
+
+    /// Saves the current look into preset slot `n` (1..=3).
+    pub fn save_preset(&self, n: u8) {
+        let zoom = lock(&self.state).zoom;
+        let mut s = lock(&self.settings);
+        let p = crate::settings::Preset {
+            zoom,
+            filter: s.filter,
+            blur: s.blur,
+            framing: s.framing,
+            mirror: s.mirror,
+        };
+        s.presets.insert(n.to_string(), p);
+        s.save();
+        drop(s);
+        self.repaint();
+    }
+
+    /// Puts back preset `n`; does nothing for an empty slot.
+    pub fn use_preset(&self, n: u8) {
+        let p = {
+            let mut s = lock(&self.settings);
+            let Some(p) = s.presets.get(&n.to_string()).copied() else {
+                return;
+            };
+            (s.filter, s.blur, s.framing, s.mirror) = (p.filter, p.blur, p.framing, p.mirror);
+            s.save();
+            p
+        };
+        self.send_effects();
+        self.set_zoom(p.zoom);
     }
 
     pub fn set_zoom(&self, z: f32) {
@@ -421,7 +455,9 @@ fn read_loop(shared: &Arc<Shared>, s: &mut TcpStream, via: &str) -> Result<()> {
                 cfg = Some((width as usize, height as usize, fps as u32));
                 dec = None;
                 need_key = true;
-                lock(&shared.state).video_size = (width as usize, height as usize);
+                let mut st = lock(&shared.state);
+                st.video_size = (width as usize, height as usize);
+                st.video_fps = fps;
             }
             Packet::VideoFrame {
                 pts_us,

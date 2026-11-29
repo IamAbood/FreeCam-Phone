@@ -31,7 +31,10 @@ The Windows app shows a QR code under **Phone browser (no app)**. Scan it with t
 - Supports switching cameras, resolution, frame rate, flashlight, brightness, zoom and the phone's microphone (where the phone's browser exposes them). On the front camera, the flashlight button lights the phone screen white instead. Tap-to-focus needs the app.
 - **Pause camera** shows a "Be right back" card in your call without disconnecting the phone.
 - **Effects:** background blur and auto-framing (keeps your face centred) run on the phone with MediaPipe (Apache-2.0, copied into `docs/mp/`, loaded the first time you turn one on). Colour filters (Warm, Cool, Vivid, B&W, Soft skin, Brighten) run on the PC and work with every phone.
-- **Shortcuts that work in any app:** Ctrl+Alt+P pause, Ctrl+Alt+L flashlight / screen light, Ctrl+Alt+S switch camera, Ctrl+Alt+1/2/3 zoom, Ctrl+Alt+B background blur.
+- **Presets:** save up to three looks (zoom, filter, effects, mirror) in the app and switch between them.
+- **Auto quality:** if the phone can't keep up, the page drops to 30 fps, then 720p, then 480p by itself; the app says so and offers to try again.
+- **Battery:** the page keeps the phone awake and blacks out its screen after 30 s untouched (tap to show the camera).
+- **Shortcuts that work in any app:** Ctrl+Alt+P pause, Ctrl+Alt+L flashlight / screen light, Ctrl+Alt+S switch camera, Ctrl+Alt+1/2/3 zoom, Ctrl+Alt+B background blur, Ctrl+Alt+F1/F2/F3 presets.
 - The URL contains a secret token, so other devices on the network can't stream into your camera. The installer opens TCP port 47810 for private networks only.
 - **Allow this phone?** The first time a phone browser connects, the PC asks before using it (the code in brackets matches the one on the phone's screen). A leaked link alone isn't enough. **New link** makes a fresh QR code, stops the old links working, and forgets every allowed phone.
 - The page runs only its own inline script (a content security policy blocks anything else) and uses no outside libraries: it speaks the few MQTT messages it needs itself.

@@ -742,6 +742,23 @@ impl App {
                 sh.send(Control::Fps(fps));
                 self.save(|s| s.fps = fps);
             }
+            // The phone page steps down on its own when it can't keep up (auto quality).
+            let short = st.video_size.0.min(st.video_size.1);
+            let lower_fps = st.video_fps > 0 && st.video_fps < fps;
+            if st.browser.is_some() && short > 0 && (short < res as usize || lower_fps) {
+                ui.label(
+                    RichText::new(format!(
+                        "The phone lowered this to {short}p {} fps to keep up.",
+                        st.video_fps
+                    ))
+                    .small()
+                    .color(YELLOW),
+                );
+                if ui.button(format!("Try {res}p {fps} fps again")).clicked() {
+                    sh.send(Control::Resolution(res));
+                    sh.send(Control::Fps(fps));
+                }
+            }
         });
         card(ui, |ui| {
             ui.label(RichText::new("Effects").strong());
@@ -786,6 +803,60 @@ impl App {
             });
             if filter != s.filter {
                 self.save(|s| s.filter = filter);
+            }
+        });
+        card(ui, |ui| {
+            ui.label(RichText::new("Presets").strong());
+            ui.label(
+                muted("Save the zoom, filter, effects and mirror; switch with Ctrl+Alt+F1–F3.")
+                    .small(),
+            );
+            let presets = lock(&sh.settings).presets.clone();
+            for n in 1..=3u8 {
+                let p = presets.get(&n.to_string());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - 132.0);
+                        ui.label(RichText::new(format!("Preset {n}")).strong());
+                        let what = p.map_or("Empty".to_string(), |p| {
+                            let filter = Filter::ALL
+                                .iter()
+                                .find(|f| f.0 == p.filter)
+                                .map_or("", |f| f.1);
+                            let mut parts = vec![format!("{:.1}×", p.zoom), filter.to_string()];
+                            if p.blur {
+                                parts.push("blur".into());
+                            }
+                            if p.framing {
+                                parts.push("framing".into());
+                            }
+                            if p.mirror {
+                                parts.push("mirror".into());
+                            }
+                            parts.join(" · ")
+                        });
+                        ui.label(muted(what).small());
+                    });
+                    let use_b = egui::Button::new(RichText::new("Use").strong())
+                        .fill(PURPLE)
+                        .min_size(vec2(60.0, 30.0));
+                    if ui
+                        .add_enabled(p.is_some(), use_b)
+                        .on_hover_text(format!("Ctrl+Alt+F{n}"))
+                        .clicked()
+                    {
+                        sh.use_preset(n);
+                    }
+                    let save_b = egui::Button::new(RichText::new("Save").strong())
+                        .min_size(vec2(60.0, 30.0));
+                    if ui
+                        .add(save_b)
+                        .on_hover_text("Save the current look here")
+                        .clicked()
+                    {
+                        sh.save_preset(n);
+                    }
+                });
             }
         });
         card(ui, |ui| {
@@ -916,7 +987,7 @@ impl App {
         });
         card(ui, |ui| {
             ui.label(RichText::new("Shortcuts (work in any app)").strong());
-            for (key, what) in crate::hotkey::KEYS {
+            for (key, _, what) in crate::hotkey::KEYS {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("Ctrl+Alt+{key}"))
