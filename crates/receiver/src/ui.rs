@@ -30,6 +30,8 @@ pub struct App {
     audio_devices: Vec<String>,
     /// Phone-browser QR: internet link (remote.rs) instead of the Wi-Fi one.
     internet: bool,
+    /// Device of the approval prompt we already flashed the taskbar for.
+    asked: Option<String>,
 }
 
 /// A simple generated icon: blue disc with a white lens.
@@ -67,6 +69,7 @@ impl App {
             quitting: false,
             torch: false,
             internet: false,
+            asked: None,
             ev: 0,
             zoom: 1.0,
             mic: true,
@@ -101,6 +104,11 @@ impl App {
         let connected = st.connected.is_some();
         ui.heading("FreeCam Phone");
         self.update_banner(ui);
+        if let Some(a) = &st.approval {
+            self.approval_prompt(ui.ctx(), a);
+        } else {
+            self.asked = None;
+        }
         ui.label(&st.status);
         if connected {
             // Internet-mode frames aren't on the phone's clock, so no latency there (0).
@@ -164,6 +172,18 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.internet, false, "Same Wi-Fi");
                     ui.selectable_value(&mut self.internet, true, "Anywhere (internet)");
+                });
+                ui.horizontal(|ui| {
+                    let n = lock(&self.shared.settings).allowed_phones.len();
+                    ui.weak(format!("{n} phone{} allowed", if n == 1 { "" } else { "s" }));
+                    let new = ui.button("New link").on_hover_text(
+                        "Makes a new QR code. Old links stop working and every phone has to be allowed again.",
+                    );
+                    if new.clicked() {
+                        if let Err(e) = crate::web::new_link(&self.shared) {
+                            lock(&self.shared.state).web_error = Some(e.to_string());
+                        }
+                    }
                 });
                 if self.internet {
                     let url = format!("{}#{}", crate::remote::PAGE, lock(&self.shared.settings).web_token);
@@ -329,6 +349,39 @@ impl App {
     }
 
     /// "Update available" button; hidden unless a newer release exists.
+    /// "Allow this phone?" for a phone browser that hasn't been allowed yet (web::approve).
+    fn approval_prompt(&mut self, ctx: &egui::Context, a: &crate::conn::Approval) {
+        if self.asked.as_deref() != Some(a.device.as_str()) {
+            self.asked = Some(a.device.clone());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
+        }
+        let mut answer = None;
+        egui::Window::new("Allow this phone?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("{} wants to be this PC's camera.", a.label));
+                ui.weak("Check that the code in brackets matches the one on the phone's screen. Only allow phones you own.");
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Deny").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(ok) = answer {
+            if let Some(p) = lock(&self.shared.state).approval.as_mut() {
+                p.answer = Some(ok);
+            }
+        }
+    }
+
     fn update_banner(&self, ui: &mut egui::Ui) {
         use crate::update::{self, Status};
         // Clone first: install() locks `update` again.

@@ -34,6 +34,8 @@ pub struct Settings {
     pub device: String,
     /// Secret in the phone-browser URL; generated on first run.
     pub web_token: String,
+    /// Phone browsers allowed on this PC (random ids the pages keep); cleared by "New link".
+    pub allowed_phones: Vec<String>,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             audio_device: "CABLE Input".into(),
             device: String::new(),
             web_token: String::new(),
+            allowed_phones: Vec::new(),
         }
     }
 }

@@ -26,6 +26,15 @@ pub fn now_us() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
+#[derive(Clone)]
+pub struct Approval {
+    pub device: String,
+    /// What the page calls itself, e.g. "Android phone · Chrome (3f2a)".
+    pub label: String,
+    /// Set by the UI: Some(true) = allow.
+    pub answer: Option<bool>,
+}
+
 #[derive(Default, Clone)]
 pub struct State {
     /// False after the user pressed Disconnect.
@@ -47,6 +56,10 @@ pub struct State {
     /// Internet mode (remote.rs): a signalling broker is reachable; last error.
     pub remote_ready: bool,
     pub remote_error: Option<String>,
+    /// A new phone browser waiting for "Allow" on the PC (web::approve).
+    pub approval: Option<Approval>,
+    /// Recently denied phones, ignored for a minute so they can't nag.
+    pub denied: Vec<(String, std::time::Instant)>,
     pub video_size: (usize, usize),
 }
 

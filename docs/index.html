@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!-- Only this page's own script and the two signalling brokers; nothing else can load or connect. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>FreeCam Phone</title>
 <style>
   :root { color-scheme: dark; }
@@ -29,6 +32,22 @@ const v = $('v');
 const key = new URLSearchParams(location.search).get('k') || '';
 const secretHex = location.hash.slice(1).toLowerCase();
 const internet = /^[0-9a-f]{32}$/.test(secretHex);
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+// A random id this browser keeps, so the PC only has to allow this phone once.
+const device = (() => {
+  try {
+    let d = localStorage.getItem('freecam-device');
+    if (!/^[0-9a-f]{32}$/.test(d || '')) { d = hex(crypto.getRandomValues(new Uint8Array(16))); localStorage.setItem('freecam-device', d); }
+    return d;
+  } catch (e) { return hex(crypto.getRandomValues(new Uint8Array(16))); }
+})();
+const label = (() => {
+  const ua = navigator.userAgent;
+  const kind = /iPhone|iPad/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android phone' : 'Browser';
+  const app = /Edg/.test(ua) ? 'Edge' : /CriOS|Chrome/.test(ua) ? 'Chrome' : /FxiOS|Firefox/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : 'web';
+  return `${kind} · ${app} (${device.slice(0, 4)})`;
+})();
+const askHint = `If your PC asks, allow "${label}".`;
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { alpha: false });
 const te = new TextEncoder(), td = new TextDecoder();
@@ -253,24 +272,24 @@ function feed(data) {
 
 // ---------------------------------------------------------------- same Wi-Fi
 function connect() {
-  ws = new WebSocket(`wss://${location.host}/ws?k=${encodeURIComponent(key)}`);
+  ws = new WebSocket(`wss://${location.host}/ws?k=${encodeURIComponent(key)}&d=${device}&n=${encodeURIComponent(label)}`);
+  status('Connecting to your PC… ' + askHint);
   ws.binaryType = 'arraybuffer';
   rx = new Uint8Array(0);
   ws.onopen = () => { status('Connected: streaming to your PC'); sendHello(); controls = controls.then(makeEncoder); };
-  ws.onclose = () => { status('Waiting for the PC app…'); setTimeout(connect, 2000); };
+  ws.onclose = () => { status('Waiting for the PC app… ' + askHint); setTimeout(connect, 2000); };
   ws.onmessage = e => feed(e.data);
 }
 
 // ---------------------------------------------------------------- internet
 const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
-const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 let aesKey, topic;
 
 function loadMqtt() {
   if (window.mqtt) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = 'https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js';
+    s.src = 'mqtt.min.js'; // mqtt.js 5.10.1 (MIT), kept next to this page
     s.onload = resolve;
     s.onerror = () => reject(new Error("Can't load the connection helper. Check your internet."));
     document.head.appendChild(s);
@@ -357,14 +376,15 @@ async function connectRtc() {
           if (body[0] === '!') reject(new Error(body.slice(1))); else resolve(body);
         } catch (e) {}
       });
-      setTimeout(() => reject(new Error("Your PC didn't answer. Is FreeCam Phone open there?")), 25000);
+      setTimeout(() => reject(new Error("Your PC didn't answer. Is FreeCam Phone open there?")), 75000);
     });
     await new Promise(r => broker.subscribe(topic + '/h', { qos: 1 }, r));
-    const offer = await seal(te.encode(id + '\n' + pc.localDescription.sdp));
+    // The time lets the PC ignore recorded (replayed) offers; device/label drive "Allow this phone?".
+    const offer = await seal(te.encode([id, Date.now(), device, label, pc.localDescription.sdp].join('\n')));
     const pub = () => broker.publish(topic + '/b', offer, { qos: 1 });
     pub();
     const again = setInterval(pub, 4000); // the PC ignores repeats
-    status('Waiting for your PC…');
+    status('Waiting for your PC… ' + askHint);
     let sdp;
     try { sdp = await answered; } finally { clearInterval(again); }
     if (pc !== conn) return;

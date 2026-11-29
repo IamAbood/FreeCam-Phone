@@ -8,7 +8,7 @@
 //! self-signed certificate (the phone shows a one-time warning). A random token
 //! in the URL keeps other LAN devices from pushing video into the camera.
 
-use crate::conn::{lock, Shared};
+use crate::conn::{lock, Approval, Shared};
 use crate::settings;
 use anyhow::{anyhow, bail, Context, Result};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -28,24 +28,16 @@ const PAGE: &str = include_str!("../../../docs/index.html");
 type Tls = StreamOwned<ServerConnection, TcpStream>;
 
 pub fn spawn(shared: Arc<Shared>) {
-    let token = {
-        let mut s = lock(&shared.settings);
-        if s.web_token.is_empty() {
-            match new_token() {
-                Ok(t) => s.web_token = t,
-                Err(e) => {
-                    drop(s);
-                    lock(&shared.state).web_error = Some(e.to_string());
-                    return;
-                }
-            }
-            s.save();
+    if lock(&shared.settings).web_token.is_empty() {
+        if let Err(e) = new_link(&shared) {
+            lock(&shared.state).web_error = Some(e.to_string());
+            return;
         }
-        s.web_token.clone()
-    };
-    let (s, t) = (shared.clone(), token.clone());
+    }
+    let s = shared.clone();
     // The LAN address can change (Wi-Fi roam, DHCP); keep the QR code current.
     thread::spawn(move || loop {
+        let t = lock(&s.settings).web_token.clone();
         let url = lan_ip().map_or_else(String::new, |ip| format!("https://{ip}:{PORT}/?k={t}"));
         let changed = {
             let mut st = lock(&s.state);
@@ -60,15 +52,109 @@ pub fn spawn(shared: Arc<Shared>) {
         thread::sleep(Duration::from_secs(5));
     });
     thread::spawn(move || {
-        if let Err(e) = serve(&shared, &token, PORT) {
+        if let Err(e) = serve(&shared, PORT) {
             lock(&shared.state).web_error = Some(format!("Browser mode unavailable: {e:#}"));
             shared.repaint();
         }
     });
 }
 
-fn new_token() -> Result<String> {
-    Ok(random::<16>()?.iter().map(|x| format!("{x:02x}")).collect())
+/// A fresh secret for both QR links. The old links stop working, every approved
+/// phone has to be allowed again, and any phone browser streaming now is dropped.
+pub fn new_link(shared: &Shared) -> Result<()> {
+    let token: String = random::<16>()?.iter().map(|x| format!("{x:02x}")).collect();
+    {
+        let mut s = lock(&shared.settings);
+        s.web_token = token;
+        s.allowed_phones.clear();
+        s.save();
+    }
+    lock(&shared.state).browser = None;
+    shared.drop_session();
+    crate::remote::rekey(shared);
+    shared.repaint();
+    Ok(())
+}
+
+/// Same answer as `a == b`, but takes as long whether or not they match early,
+/// so the token can't be guessed byte by byte from response times.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// A new phone browser must be allowed on the PC once (a leaked link alone isn't
+/// enough). Blocks until the user answers, for at most a minute.
+pub(crate) fn approve(shared: &Shared, device: &str, label: &str) -> bool {
+    if device.len() != 32 || !device.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    if lock(&shared.settings)
+        .allowed_phones
+        .iter()
+        .any(|d| same(d, device))
+    {
+        return true;
+    }
+    {
+        let mut st = lock(&shared.state);
+        st.denied
+            .retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
+        if st.approval.is_some() || st.denied.iter().any(|(d, _)| d == device) {
+            return false; // one prompt at a time; a denied phone waits a minute
+        }
+        let label: String = label
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " ·-()".contains(*c))
+            .take(40)
+            .collect();
+        st.approval = Some(Approval {
+            device: device.into(),
+            label,
+            answer: None,
+        });
+    }
+    shared.repaint();
+    let start = Instant::now();
+    let ok = loop {
+        thread::sleep(Duration::from_millis(100));
+        let mut st = lock(&shared.state);
+        let answer = st.approval.as_ref().and_then(|a| a.answer);
+        if answer.is_some() || start.elapsed() > Duration::from_secs(60) {
+            st.approval = None;
+            let ok = answer == Some(true);
+            if !ok {
+                st.denied.push((device.into(), Instant::now()));
+            }
+            break ok;
+        }
+    };
+    if ok {
+        let mut s = lock(&shared.settings);
+        s.allowed_phones.push(device.into());
+        s.save();
+    }
+    shared.repaint();
+    ok
+}
+
+/// `%XX` and `+` decoding for a query value.
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let digit = |i: usize| b.get(i).and_then(|&c| (c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if let (Some(h), Some(l)) = (digit(i + 1), digit(i + 2)) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
@@ -119,19 +205,19 @@ fn tls_config() -> Result<ServerConfig> {
     )
 }
 
-fn serve(shared: &Arc<Shared>, token: &str, port: u16) -> Result<()> {
+fn serve(shared: &Arc<Shared>, port: u16) -> Result<()> {
     let cfg = Arc::new(tls_config()?);
     let listener = TcpListener::bind(("0.0.0.0", port)).with_context(|| format!("port {port}"))?;
     for sock in listener.incoming().flatten() {
-        let (cfg, shared, token) = (cfg.clone(), shared.clone(), token.to_string());
+        let (cfg, shared) = (cfg.clone(), shared.clone());
         thread::spawn(move || {
-            let _ = handle(sock, cfg, &shared, &token);
+            let _ = handle(sock, cfg, &shared);
         });
     }
     Ok(())
 }
 
-fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared, token: &str) -> Result<()> {
+fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared) -> Result<()> {
     sock.set_read_timeout(Some(Duration::from_secs(10)))?;
     sock.set_nodelay(true)?;
     let mut tls = StreamOwned::new(ServerConnection::new(cfg)?, sock);
@@ -143,9 +229,23 @@ fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared, token: &str)
             .eq_ignore_ascii_case("sec-websocket-key")
             .then(|| v.trim().to_string())
     });
-    match (target.split('?').next().unwrap_or(""), ws_key) {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|kv| {
+                kv.split_once('=')
+                    .filter(|(k, _)| *k == name)
+                    .map(|(_, v)| unescape(v))
+            })
+            .unwrap_or_default()
+    };
+    let token = lock(&shared.settings).web_token.clone();
+    match (path, ws_key) {
         ("/", _) => respond(&mut tls, "200 OK", "text/html; charset=utf-8", PAGE)?,
-        ("/ws", Some(key)) if target == format!("/ws?k={token}") => {
+        ("/ws", Some(key))
+            if same(&param("k"), &token) && approve(shared, &param("d"), &param("n")) =>
+        {
             write!(
                 tls,
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -155,7 +255,7 @@ fn handle(sock: TcpStream, cfg: Arc<ServerConfig>, shared: &Shared, token: &str)
             tls.flush()?;
             bridge(shared, WebSocket::from_raw_socket(tls, Role::Server, None))?;
         }
-        ("/ws", _) => respond(&mut tls, "403 Forbidden", "text/plain", "bad token")?,
+        ("/ws", _) => respond(&mut tls, "403 Forbidden", "text/plain", "not allowed")?,
         _ => respond(&mut tls, "404 Not Found", "text/plain", "not found")?,
     }
     Ok(())
@@ -272,4 +372,21 @@ fn pump(mut ws: WebSocket<Tls>, mut local: TcpStream) -> Result<()> {
     })();
     let _ = local.shutdown(Shutdown::Both);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_compare_and_query_decoding() {
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd") && !same("abc", "ab") && !same("", "a"));
+        assert_eq!(
+            unescape("Android%20phone+%C2%B7%20Chrome"),
+            "Android phone · Chrome"
+        );
+        assert_eq!(unescape("50%"), "50%");
+        assert_eq!(unescape("%zz%4"), "%zz%4");
+    }
 }

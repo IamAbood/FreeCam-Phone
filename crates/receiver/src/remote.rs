@@ -12,7 +12,7 @@
 //! as-is, and each received H.264 frame becomes a VideoFrame packet.
 
 use crate::conn::{lock, Shared};
-use crate::web::{lan_ip, random};
+use crate::web::{approve, lan_ip, random};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::Aes256Gcm;
 use anyhow::{anyhow, bail, Result};
@@ -27,9 +27,9 @@ use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::channel::ChannelId;
 use str0m::media::{KeyframeRequestKind, MediaKind, Mid};
@@ -41,37 +41,75 @@ pub const PAGE: &str = "https://iamabood.github.io/FreeCam-Phone/";
 const BROKERS: &[(&str, u16)] = &[("broker.emqx.io", 8883), ("broker.hivemq.com", 8883)];
 const STUN: &[&str] = &["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
 
-struct Signal {
-    shared: Arc<Shared>,
+/// Topic and key, both derived from the link secret (they change with "New link").
+#[derive(Clone)]
+struct Keys {
     key: [u8; 32],
     topic: String,
+}
+
+impl Keys {
+    fn from_token(token: &str) -> Option<Keys> {
+        let secret = unhex(token)?;
+        let t = hex(&hash("freecam-web-topic", &secret));
+        Some(Keys {
+            key: hash("freecam-web-key", &secret),
+            topic: format!("freecam/web/{}", &t[..32]),
+        })
+    }
+}
+
+struct Signal {
+    shared: Arc<Shared>,
+    keys: Mutex<Keys>,
+    /// One slot per broker (None while disconnected), to re-subscribe on a new link.
+    clients: Mutex<Vec<Option<Client>>>,
     /// Offer ids already answered (the page re-sends until it hears back).
     seen: Mutex<VecDeque<String>>,
     online: AtomicUsize,
 }
 
+static SIGNAL: OnceLock<Arc<Signal>> = OnceLock::new();
+
+/// Offers older than this (or this far in the future) are replays and get ignored.
+const FRESH_MS: u64 = 10 * 60 * 1000;
+
 pub fn spawn(shared: Arc<Shared>) {
     let token = lock(&shared.settings).web_token.clone();
-    let Some(secret) = unhex(&token) else { return };
+    let Some(keys) = Keys::from_token(&token) else {
+        return;
+    };
     let _ = rustls::crypto::ring::default_provider().install_default();
     // rumqttc's default TLS setup panics if Windows' certificate store can't be read.
     let Ok(tls) = std::panic::catch_unwind(TlsConfiguration::default) else {
         lock(&shared.state).remote_error = Some("Internet mode: can't load certificates".into());
         return;
     };
-    let sig = Arc::new(Signal {
-        shared,
-        key: hash("freecam-web-key", &secret),
-        topic: format!(
-            "freecam/web/{}",
-            &hex(&hash("freecam-web-topic", &secret))[..32]
-        ),
-        seen: Mutex::new(VecDeque::new()),
-        online: AtomicUsize::new(0),
+    let sig = SIGNAL.get_or_init(|| {
+        Arc::new(Signal {
+            shared,
+            keys: Mutex::new(keys),
+            clients: Mutex::new(vec![None; BROKERS.len()]),
+            seen: Mutex::new(VecDeque::new()),
+            online: AtomicUsize::new(0),
+        })
     });
-    for &(host, port) in BROKERS {
+    for (i, &(host, port)) in BROKERS.iter().enumerate() {
         let (sig, tls) = (sig.clone(), tls.clone());
-        thread::spawn(move || sig.broker_loop(host, port, tls));
+        thread::spawn(move || sig.broker_loop(i, host, port, tls));
+    }
+}
+
+/// After "New link": listen on the new topic only, with the new key.
+pub fn rekey(shared: &Shared) {
+    let Some(sig) = SIGNAL.get() else { return };
+    let Some(new) = Keys::from_token(&lock(&shared.settings).web_token) else {
+        return;
+    };
+    let old = std::mem::replace(&mut *lock(&sig.keys), new.clone());
+    for c in lock(&sig.clients).iter().flatten() {
+        let _ = c.try_unsubscribe(format!("{}/b", old.topic));
+        let _ = c.try_subscribe(format!("{}/b", new.topic), QoS::AtLeastOnce);
     }
 }
 
@@ -85,7 +123,13 @@ impl Signal {
         self.shared.repaint();
     }
 
-    fn broker_loop(self: Arc<Self>, host: &'static str, port: u16, tls: TlsConfiguration) {
+    fn broker_loop(
+        self: Arc<Self>,
+        i: usize,
+        host: &'static str,
+        port: u16,
+        tls: TlsConfiguration,
+    ) {
         loop {
             let id = random::<8>().map_or_else(|_| "fc".into(), |b| format!("fc{}", hex(&b)));
             let mut opts = MqttOptions::new(id, host, port);
@@ -96,7 +140,9 @@ impl Signal {
             for ev in conn.iter() {
                 match ev {
                     Ok(MqEvent::Incoming(MqPacket::ConnAck(_))) => {
-                        let _ = client.try_subscribe(format!("{}/b", self.topic), QoS::AtLeastOnce);
+                        let topic = lock(&self.keys).topic.clone();
+                        let _ = client.try_subscribe(format!("{topic}/b"), QoS::AtLeastOnce);
+                        lock(&self.clients)[i] = Some(client.clone());
                         if !up {
                             up = true;
                             self.set_online(1);
@@ -104,12 +150,13 @@ impl Signal {
                     }
                     Ok(MqEvent::Incoming(MqPacket::Publish(p))) => {
                         let (me, c) = (self.clone(), client.clone());
-                        thread::spawn(move || me.on_offer(&c, &p.payload));
+                        thread::spawn(move || me.on_offer(&c, &p.topic, &p.payload));
                     }
                     Ok(_) => {}
                     Err(_) => break,
                 }
             }
+            lock(&self.clients)[i] = None;
             if up {
                 self.set_online(-1);
             }
@@ -117,32 +164,57 @@ impl Signal {
         }
     }
 
-    /// Offer = "<id>\n<sdp>"; reply = "<id>\n<sdp>" or "<id>\n!<error>".
-    fn on_offer(&self, client: &Client, payload: &[u8]) {
-        let Some(plain) = open(&self.key, payload) else {
+    /// Offer = "<id>\n<unix ms>\n<device>\n<label>\n<sdp>";
+    /// reply = "<id>\n<sdp>" or "<id>\n!<error>".
+    fn on_offer(&self, client: &Client, topic: &str, payload: &[u8]) {
+        let keys = lock(&self.keys).clone();
+        if topic != format!("{}/b", keys.topic) {
+            return; // an old link's topic
+        }
+        let Some(plain) = open(&keys.key, payload) else {
             return;
         };
         let text = String::from_utf8_lossy(&plain);
-        let Some((id, sdp)) = text.split_once('\n') else {
+        let mut parts = text.splitn(5, '\n');
+        let (Some(id), Some(ts), Some(device), Some(label), Some(sdp)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
             return;
         };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        if ts
+            .parse::<u64>()
+            .map_or(true, |t| t.abs_diff(now) > FRESH_MS)
+        {
+            return; // a replayed (recorded) offer, or a phone clock that's way off
+        }
         {
             let mut seen = lock(&self.seen);
             if id.is_empty() || seen.iter().any(|s| s == id) {
                 return;
             }
             seen.push_back(id.to_string());
-            if seen.len() > 50 {
+            if seen.len() > 200 {
                 seen.pop_front();
             }
         }
-        let body = match answer(self.shared.clone(), sdp) {
-            Ok(a) => a.to_sdp_string(),
-            Err(e) => format!("!{e:#}"),
+        let body = if !approve(&self.shared, device, label) {
+            "!Not allowed on the PC. Tap Allow there when it asks.".to_string()
+        } else {
+            match answer(self.shared.clone(), sdp) {
+                Ok(a) => a.to_sdp_string(),
+                Err(e) => format!("!{e:#}"),
+            }
         };
-        if let Ok(sealed) = seal(&self.key, format!("{id}\n{body}").as_bytes()) {
+        if let Ok(sealed) = seal(&keys.key, format!("{id}\n{body}").as_bytes()) {
             let _ =
-                client.try_publish(format!("{}/h", self.topic), QoS::AtLeastOnce, false, sealed);
+                client.try_publish(format!("{}/h", keys.topic), QoS::AtLeastOnce, false, sealed);
         }
     }
 }
