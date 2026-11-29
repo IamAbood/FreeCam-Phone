@@ -45,10 +45,9 @@ pub struct App {
     _tray: Option<TrayIcon>,
     tray_rx: mpsc::Receiver<TrayMsg>,
     quitting: bool,
-    // Local control state mirrored to the phone.
-    torch: bool,
+    // Local control state mirrored to the phone (flashlight and zoom live in State,
+    // because the hotkeys change them too).
     ev: i8,
-    zoom: f32,
     mic: bool,
     audio_devices: Vec<String>,
     /// Start screen QR: internet link (remote.rs) instead of the Wi-Fi one.
@@ -214,7 +213,7 @@ fn logo(ui: &mut egui::Ui, size: f32) {
     p.circle_filled(at(56.0, 27.0), 8.0 * s, PURPLE);
 }
 
-fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32, dot: Color32) {
     Frame::new()
         .fill(bg)
         .corner_radius(99)
@@ -222,7 +221,7 @@ fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 4.0, GREEN);
+            ui.painter().circle_filled(r.center(), 4.0, dot);
             ui.label(RichText::new(text).strong().size(13.0).color(fg));
         });
 }
@@ -241,12 +240,10 @@ impl App {
             _tray: tray,
             tray_rx,
             quitting: false,
-            torch: false,
             internet: false,
             asked: None,
             show_settings: false,
             ev: 0,
-            zoom: 1.0,
             mic: true,
             audio_devices: crate::audio::render_devices(),
         }
@@ -280,12 +277,21 @@ impl App {
         ui.horizontal_centered(|ui| {
             logo(ui, 32.0);
             ui.label(RichText::new("FreeCam").size(18.0).strong());
-            if st.connected.is_some() {
+            if st.connected.is_some() && st.paused {
+                pill(
+                    ui,
+                    "PAUSED",
+                    YELLOW,
+                    Color32::from_rgb(0x3a, 0x2f, 0x10),
+                    YELLOW,
+                );
+            } else if st.connected.is_some() {
                 pill(
                     ui,
                     "LIVE",
                     Color32::from_rgb(0x6f, 0xf0, 0xb4),
                     Color32::from_rgb(0x15, 0x30, 0x1f),
+                    GREEN,
                 );
             }
             ui.label(muted(&st.status));
@@ -314,6 +320,18 @@ impl App {
                     if ui.add(b).clicked() {
                         lock(&self.shared.state).enabled = false;
                         self.shared.drop_session();
+                    }
+                    // Privacy pause: apps see "Be right back"; the phone stays connected.
+                    let (text, fg, fill) = if st.paused {
+                        ("Resume camera", Color32::from_rgb(0x3a, 0x2a, 0x00), YELLOW)
+                    } else {
+                        ("Pause camera", TEXT, RAISED)
+                    };
+                    let b = egui::Button::new(RichText::new(text).strong().color(fg))
+                        .fill(fill)
+                        .corner_radius(12);
+                    if ui.add(b).on_hover_text("Ctrl+Alt+P").clicked() {
+                        self.shared.toggle_pause();
                     }
                 }
                 self.update_button(ui);
@@ -574,7 +592,12 @@ impl App {
         let has_torch = st.stats.as_ref().is_none_or(|s| s.has_torch);
         let buttons: [(Icon, &str, bool, Color32); 5] = [
             (Icon::Switch, "Switch camera", false, RAISED),
-            (Icon::Bolt, "Flashlight", self.torch, YELLOW),
+            (
+                Icon::Bolt,
+                "Flashlight (on the front camera the phone screen lights up instead) · Ctrl+Alt+L",
+                st.torch,
+                YELLOW,
+            ),
             (
                 Icon::Phone,
                 "Vertical video (apps see a tall camera; reopen the camera in your app)",
@@ -624,10 +647,7 @@ impl App {
             }
             match i {
                 0 => self.shared.send(Control::SwitchCamera),
-                1 => {
-                    self.torch = !self.torch;
-                    self.shared.send(Control::Torch(self.torch));
-                }
+                1 => self.shared.toggle_torch(),
                 2 => self.apply(Settings {
                     portrait: !s.portrait,
                     ..s.clone()
@@ -670,28 +690,30 @@ impl App {
                 ui.label(RichText::new("Zoom").strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("{:.1}×", self.zoom))
+                        RichText::new(format!("{:.1}×", st.zoom))
                             .strong()
                             .color(BLUE),
                     );
                 });
             });
+            let mut zoom = st.zoom;
             let mut changed = ui
-                .add(egui::Slider::new(&mut self.zoom, 1.0..=zmax).show_value(false))
+                .add(egui::Slider::new(&mut zoom, 1.0..=zmax).show_value(false))
                 .changed();
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 20.0) / 3.0;
                 for z in [1.0f32, 2.0, 3.0] {
                     let b = egui::Button::new(RichText::new(format!("{z:.0}×")).strong())
                         .min_size(vec2(w, 32.0));
-                    if ui.add_enabled(z <= zmax, b).clicked() {
-                        self.zoom = z;
+                    let tip = format!("Ctrl+Alt+{z:.0}");
+                    if ui.add_enabled(z <= zmax, b).on_hover_text(tip).clicked() {
+                        zoom = z;
                         changed = true;
                     }
                 }
             });
             if changed {
-                sh.send(Control::Zoom(self.zoom));
+                sh.set_zoom(zoom);
             }
         });
         card(ui, |ui| {
@@ -714,15 +736,24 @@ impl App {
                 self.save(|s| s.fps = fps);
             }
         });
-        if st.browser.is_none() {
-            // The phone app (not the browser page) also has a mic and tap-to-focus.
-            card(ui, |ui| {
-                if ui.checkbox(&mut self.mic, "Phone microphone").changed() {
-                    sh.send(Control::Mic(self.mic));
-                }
+        card(ui, |ui| {
+            if ui.checkbox(&mut self.mic, "Phone microphone").changed() {
+                sh.send(Control::Mic(self.mic));
+            }
+            let to = lock(&sh.settings).audio_device.clone();
+            ui.label(
+                muted(if to.is_empty() {
+                    "Choose where the phone's sound goes in Settings › Phone audio to (for example CABLE Input from VB-CABLE).".to_string()
+                } else {
+                    format!("Plays into {to}; pick its output as the microphone in your call app.")
+                })
+                .small(),
+            );
+            if st.browser.is_none() {
+                // Only the phone app can focus on a tapped spot.
                 ui.label(muted("Click the video to focus.").small());
-            });
-        }
+            }
+        });
         card(ui, |ui| {
             ui.label(muted("Pick ").small());
             ui.label(RichText::new("FreeCam Phone Camera").strong());
@@ -830,6 +861,19 @@ impl App {
                         ui.selectable_value(&mut s.audio_device, d.clone(), d);
                     }
                 });
+        });
+        card(ui, |ui| {
+            ui.label(RichText::new("Shortcuts (work in any app)").strong());
+            for (key, what) in crate::hotkey::KEYS {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Ctrl+Alt+{key}"))
+                            .monospace()
+                            .color(PURPLE),
+                    );
+                    ui.label(muted(*what).small());
+                });
+            }
         });
         card(ui, |ui| {
             ui.label(RichText::new("About").strong());

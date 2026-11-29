@@ -14,11 +14,14 @@
   #bar { display: flex; gap: 12px; align-items: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   #status { flex: 1; }
   #err { padding: 0 16px 8px; color: #ffb38a; font-size: 14px; user-select: text; }
+  #glow { position: fixed; inset: 0; background: #fff; z-index: 10; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 40px; color: #888; font-size: 14px; }
+  #glow[hidden] { display: none; }
   button { font: inherit; padding: 10px 18px; border: 0; border-radius: 8px; background: #1e6ee6; color: #fff; }
 </style>
 </head>
 <body>
 <video id="v" playsinline muted autoplay></video>
+<div id="glow" hidden>Screen light is on. Turn it off from your PC.</div>
 <div id="err" hidden></div>
 <div id="bar"><span id="status">Starting camera…</span><button id="go" hidden>Start camera</button></div>
 <script>
@@ -53,7 +56,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.6';
+const PAGE_VERSION = '2026-11-29.7';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -72,7 +75,7 @@ let facing = 'environment', height = 720, fps = 30, portrait = false;
 let stream = null, track = null, enc = null, ws = null, codec = null;
 let pc = null, dc = null, mq = null, sender = null, outTrack = null, retryTimer = 0, lastBytes = 0;
 let rx = new Uint8Array(0), frameNo = 0, forceKey = true, lastFrame = 0, loopId = 0;
-let sent = 0, bytes = 0, controls = Promise.resolve(), latest = {};
+let sent = 0, bytes = 0, controls = Promise.resolve(), latest = {}, adc = null;
 
 const status = t => { $('status').textContent = t; };
 const nowUs = () => BigInt(Math.round(performance.now() * 1000));
@@ -90,6 +93,52 @@ function packet(type, body) {
 function send(type, body) {
   if (dc && dc.readyState === 'open') dc.send(packet(type, body));
   else if (ws && ws.readyState === 1) ws.send(packet(type, body));
+}
+// Mic frames: over WebRTC a lossy channel (a late frame is useless); on Wi-Fi the
+// WebSocket, skipped while it's backed up.
+function sendAudio(body) {
+  if (adc && adc.readyState === 'open') { if (adc.bufferedAmount < 65536) adc.send(packet(5, body)); }
+  else if (ws && ws.readyState === 1 && ws.bufferedAmount < 262144) ws.send(packet(5, body));
+}
+
+// ---------------------------------------------------------------- microphone
+// 48 kHz 16-bit mono PCM, the same as the phone app sends. Asked for once at start;
+// if the phone says no, the camera still works.
+const mic = { on: true, ctx: null };
+async function startMic() {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const ac = new AudioContext({ sampleRate: 48000 });
+    const src = ac.createMediaStreamSource(s);
+    // ScriptProcessor needs no extra script file (the page allows none), and it runs everywhere.
+    const node = ac.createScriptProcessor(1024, 1, 1);
+    const step = ac.sampleRate / 48000; // phones that ignore the 48 kHz request: resample
+    node.onaudioprocess = e => {
+      if (!mic.on || !ready()) return;
+      const f = e.inputBuffer.getChannelData(0), n = Math.floor(f.length / step);
+      const b = new Uint8Array(8 + n * 2), d = new DataView(b.buffer);
+      d.setBigUint64(0, nowUs(), true);
+      for (let i = 0; i < n; i++) d.setInt16(8 + i * 2, Math.max(-1, Math.min(1, f[Math.floor(i * step)])) * 32767, true);
+      sendAudio(b);
+    };
+    src.connect(node);
+    node.connect(ac.destination); // outputs silence; it only runs while connected
+    mic.ctx = ac;
+    ac.resume().catch(() => {});
+    document.addEventListener('click', () => ac.resume().catch(() => {}));
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------- light
+// The PC's flashlight button: the real flashlight on the back camera; on the front
+// camera (which has none) the screen turns white to light up your face.
+let light = false;
+async function applyLight() {
+  $('glow').hidden = !(light && facing === 'user');
+  try {
+    const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.torch) await track.applyConstraints({ advanced: [{ torch: light && facing !== 'user' }] });
+  } catch (e) {}
 }
 
 function sendHello() {
@@ -127,7 +176,8 @@ async function sendStats() {
     d.setInt8(13, Math.max(-128, Math.round(ec.min / ec.step)));
     d.setInt8(14, Math.min(127, Math.round(ec.max / ec.step)));
   }
-  b[15] = caps.torch ? 1 : 0;
+  b[15] = caps.torch || facing === 'user' ? 1 : 0; // front camera: the screen light
+  b[16] = mic.on && mic.ctx ? 1 : 0;
   send(7, b);
   sent = 0; bytes = 0;
 }
@@ -235,10 +285,10 @@ function onChunk(chunk) {
 async function control(d) {
   try {
     switch (d.getUint8(0)) {
-      case 1: facing = facing === 'user' ? 'environment' : 'user'; await startCamera(); forceKey = true; break;
+      case 1: facing = facing === 'user' ? 'environment' : 'user'; await startCamera(); await applyLight(); forceKey = true; break;
       case 2: { const h = d.getUint16(1, true); if (h !== height) { height = h; await startCamera(); await makeEncoder(); } break; }
       case 3: { const f = d.getUint8(1); if (f !== fps) { fps = f; await startCamera(); await makeEncoder(); } break; }
-      case 4: await track.applyConstraints({ advanced: [{ torch: d.getUint8(1) !== 0 }] }); break;
+      case 4: light = d.getUint8(1) !== 0; await applyLight(); break;
       case 6: { // brighten/darken the picture (browsers can't dim the flashlight itself)
         const ec = track.getCapabilities().exposureCompensation;
         if (ec && ec.step > 0) {
@@ -248,6 +298,7 @@ async function control(d) {
         break;
       }
       case 7: await track.applyConstraints({ advanced: [{ zoom: d.getFloat32(1, true) }] }); break;
+      case 8: mic.on = d.getUint8(1) !== 0; break;
       case 9: forceKey = true; break; // over WebRTC the PC asks the video track itself
       // Focus and mic aren't reliably exposed to web pages.
     }
@@ -463,6 +514,7 @@ async function connectRtc() {
     dc.binaryType = 'arraybuffer';
     dc.onopen = () => { status('Connected: streaming to your PC'); sendHello(); controls = controls.then(makeEncoder); };
     dc.onmessage = e => feed(e.data);
+    adc = pc.createDataChannel('audio', { ordered: false, maxRetransmits: 0 });
     [canvas.width, canvas.height] = portrait ? [height, width()] : [width(), height];
     if (!outTrack) {
       outTrack = canvas.captureStream(0).getVideoTracks()[0];
@@ -527,7 +579,7 @@ function retryRtc(msg) {
   if (msg !== 'Waiting for the PC app…') { $('err').textContent = 'Last problem: ' + msg; $('err').hidden = false; }
   if (pc) { pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; }
   if (mq) { mq.end(true); mq = null; }
-  dc = null; sender = null;
+  dc = null; adc = null; sender = null;
   status(msg);
   clearTimeout(retryTimer);
   retryTimer = setTimeout(connectRtc, 3000);
@@ -555,6 +607,7 @@ async function start() {
     return;
   }
   keepAwake();
+  startMic();
   if (internet) connectRtc(); else connect();
   setInterval(sendStats, 1000);
 }

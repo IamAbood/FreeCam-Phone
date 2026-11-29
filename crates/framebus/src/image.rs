@@ -116,14 +116,18 @@ impl Frame {
 
     /// The "FreeCam Phone — waiting for phone" card shown when no phone is connected.
     pub fn placeholder(w: usize, h: usize) -> Frame {
-        const TEXT: &str = "FreeCam Phone \u{2014} waiting for phone";
+        Frame::card(w, h, "FreeCam Phone \u{2014} waiting for phone")
+    }
+
+    /// A grey card with one line of large white text (letters that `glyph` knows).
+    pub fn card(w: usize, h: usize, text: &str) -> Frame {
         let mut f = Frame::new(w, h);
         f.data[..w * h].fill(40);
-        let cols = TEXT.chars().count() * 6;
+        let cols = text.chars().count() * 6;
         let scale = (w * 8 / 10 / cols).max(1);
         let x0 = (w.saturating_sub(cols * scale)) / 2;
         let y0 = (h.saturating_sub(7 * scale)) / 2;
-        for (i, ch) in TEXT.chars().enumerate() {
+        for (i, ch) in text.chars().enumerate() {
             let g = glyph(ch);
             for (gy, bits) in g.iter().enumerate() {
                 for gx in 0..5 {
@@ -147,6 +151,10 @@ impl Frame {
 fn glyph(c: char) -> [u8; 7] {
     match c {
         'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'b' => [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
         'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
         'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
         'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],

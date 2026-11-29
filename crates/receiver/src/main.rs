@@ -7,6 +7,7 @@ mod audio;
 mod autostart;
 mod conn;
 mod decode;
+mod hotkey;
 mod remote;
 mod settings;
 mod ui;
@@ -21,6 +22,7 @@ fn main() -> eframe::Result {
     conn::spawn(shared.clone());
     web::spawn(shared.clone());
     remote::spawn(shared.clone());
+    hotkey::spawn(shared.clone());
     update::spawn(shared.clone());
     let minimized = std::env::args().any(|a| a == "--minimized");
     let options = eframe::NativeOptions {

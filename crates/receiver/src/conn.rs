@@ -61,6 +61,11 @@ pub struct State {
     /// Recently denied phones, ignored for a minute so they can't nag.
     pub denied: Vec<(String, std::time::Instant)>,
     pub video_size: (usize, usize),
+    /// Privacy pause: apps see a "Be right back" card while the phone keeps streaming.
+    pub paused: bool,
+    /// Camera state the UI and hotkeys both change (mirrored to the phone).
+    pub torch: bool,
+    pub zoom: f32,
 }
 
 pub struct Shared {
@@ -83,6 +88,7 @@ impl Shared {
         Arc::new(Shared {
             state: Mutex::new(State {
                 enabled: true,
+                zoom: 1.0,
                 status: "Searching for phones…".into(),
                 ..Default::default()
             }),
@@ -104,6 +110,30 @@ impl Shared {
         }
     }
 
+    /// Shared by the UI buttons and the hotkeys.
+    pub fn toggle_pause(&self) {
+        let mut st = lock(&self.state);
+        st.paused = !st.paused;
+        drop(st);
+        self.repaint();
+    }
+
+    pub fn toggle_torch(&self) {
+        let on = {
+            let mut st = lock(&self.state);
+            st.torch = !st.torch;
+            st.torch
+        };
+        self.send(Control::Torch(on));
+        self.repaint();
+    }
+
+    pub fn set_zoom(&self, z: f32) {
+        lock(&self.state).zoom = z;
+        self.send(Control::Zoom(z));
+        self.repaint();
+    }
+
     /// Ends the current session (the manager reconnects if still enabled).
     pub fn drop_session(&self) {
         if let Some(s) = lock(&self.socket).take() {
@@ -118,12 +148,16 @@ impl Shared {
     }
 
     fn publish(&self, mut f: Frame, front: bool) {
-        // Front sensors are mounted 180° from back ones in landscape.
-        if front != lock(&self.settings).rotate180 {
-            f.rotate180();
-        }
-        if lock(&self.settings).mirror {
-            f.mirror();
+        if lock(&self.state).paused {
+            f = Frame::card(f.width, f.height, "Be right back");
+        } else {
+            // Front sensors are mounted 180° from back ones in landscape.
+            if front != lock(&self.settings).rotate180 {
+                f.rotate180();
+            }
+            if lock(&self.settings).mirror {
+                f.mirror();
+            }
         }
         let f = Arc::new(f);
         lock(&self.outputs).send(&f);

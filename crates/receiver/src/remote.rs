@@ -341,7 +341,8 @@ fn run(rtc: &mut Rtc, sock: &UdpSocket, local: SocketAddr, shared: &Shared) -> R
                         }
                         Event::ChannelClose(_) => return Ok(()),
                         Event::MediaAdded(m) if m.kind == MediaKind::Video => video = Some(m.mid),
-                        Event::ChannelOpen(id, _) => {
+                        // "ctl" carries packets both ways; "audio" (lossy) only brings mic frames.
+                        Event::ChannelOpen(id, label) if label == "ctl" => {
                             chan = Some(id);
                             // Now offer the session to the connection manager (it wins over phones).
                             let l = TcpListener::bind(("127.0.0.1", 0))?;
