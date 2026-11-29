@@ -1,0 +1,5 @@
+MediaPipe Tasks Vision 0.10.14 (npm @mediapipe/tasks-vision) and the selfie_segmenter and
+blaze_face_short_range models, Copyright The MediaPipe Authors, licensed under the
+Apache License 2.0 (LICENSE-Apache-2.0.txt). Used by the phone page for background blur
+and auto-framing. Changes: vision_bundle.mjs renamed to vision_bundle.js and its
+source-map comment removed; everything else is unchanged.

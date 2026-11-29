@@ -205,6 +205,8 @@ fn control_string(c: &Control) -> String {
         Control::Zoom(z) => format!("zoom:{z}"),
         Control::Mic(on) => format!("mic:{}", *on as u8),
         Control::RequestKeyframe => "key".into(),
+        // Browser-only for now; the app's Kotlin side ignores unknown commands.
+        Control::Effects { blur, framing } => format!("fx:{}:{}", *blur as u8, *framing as u8),
     }
 }
 

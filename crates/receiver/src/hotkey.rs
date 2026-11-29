@@ -1,5 +1,5 @@
 //! System-wide shortcuts (work while a call app has focus): Ctrl+Alt+P pause,
-//! Ctrl+Alt+L flashlight / screen light, Ctrl+Alt+S switch camera, Ctrl+Alt+1/2/3 zoom.
+//! Ctrl+Alt+L flashlight / screen light, Ctrl+Alt+S switch camera, Ctrl+Alt+1/2/3 zoom, Ctrl+Alt+B blur.
 //! FFI boundary module: RegisterHotKey posts WM_HOTKEY to this thread's queue.
 
 use crate::conn::Shared;
@@ -20,6 +20,7 @@ pub const KEYS: &[(char, &str)] = &[
     ('1', "Zoom 1×"),
     ('2', "Zoom 2×"),
     ('3', "Zoom 3×"),
+    ('B', "Background blur (phone browser)"),
 ];
 
 pub fn spawn(shared: Arc<Shared>) {
@@ -48,6 +49,7 @@ pub fn spawn(shared: Arc<Shared>) {
                 1 => shared.toggle_torch(),
                 2 => shared.send(Control::SwitchCamera),
                 n @ 3..=5 => shared.set_zoom((n - 2) as f32),
+                6 => shared.toggle_blur(),
                 _ => {}
             }
         }

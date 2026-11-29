@@ -36,6 +36,57 @@ pub struct Settings {
     pub web_token: String,
     /// Phone browsers allowed on this PC (random ids the pages keep); cleared by "New link".
     pub allowed_phones: Vec<String>,
+    /// Colour filter the PC applies to every frame.
+    pub filter: Filter,
+    /// Phone-browser effects (run on the phone): background blur, auto-framing.
+    pub blur: bool,
+    pub framing: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Filter {
+    #[default]
+    None,
+    Warm,
+    Cool,
+    Vivid,
+    Mono,
+    Soft,
+    Bright,
+}
+
+impl Filter {
+    pub const ALL: [(Filter, &'static str); 7] = [
+        (Filter::None, "None"),
+        (Filter::Warm, "Warm"),
+        (Filter::Cool, "Cool"),
+        (Filter::Vivid, "Vivid"),
+        (Filter::Mono, "B&W"),
+        (Filter::Soft, "Soft skin"),
+        (Filter::Bright, "Brighten"),
+    ];
+
+    pub fn apply(self, f: &mut framebus::Frame) {
+        // Luma curve: gamma, then contrast around mid-grey, then lift.
+        let lut = |gamma: f32, contrast: f32, lift: f32| -> [u8; 256] {
+            std::array::from_fn(|i| {
+                let g = (i as f32 / 255.0).powf(gamma) * 255.0;
+                ((g - 128.0) * contrast + 128.0 + lift).clamp(0.0, 255.0) as u8
+            })
+        };
+        match self {
+            Filter::None => {}
+            Filter::Warm => f.grade(&lut(1.0, 1.0, 4.0), 1.05, -8.0, 10.0),
+            Filter::Cool => f.grade(&lut(1.0, 1.0, 0.0), 1.0, 10.0, -6.0),
+            Filter::Vivid => f.grade(&lut(1.0, 1.15, 0.0), 1.35, 0.0, 0.0),
+            Filter::Mono => f.grade(&lut(1.0, 1.1, 0.0), 0.0, 0.0, 0.0),
+            Filter::Soft => {
+                f.soften();
+                f.grade(&lut(0.95, 0.95, 6.0), 0.95, 0.0, 2.0);
+            }
+            Filter::Bright => f.grade(&lut(0.75, 1.0, 0.0), 1.05, 0.0, 0.0),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -53,6 +104,9 @@ impl Default for Settings {
             device: String::new(),
             web_token: String::new(),
             allowed_phones: Vec::new(),
+            filter: Filter::None,
+            blur: false,
+            framing: false,
         }
     }
 }

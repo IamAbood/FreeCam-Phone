@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<!-- Only this page's own script and the two signalling brokers; nothing else can load or connect. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io https://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<!-- Only this page's own scripts (and the effects engine copied next to it on GitHub Pages)
+     plus the signalling brokers; nothing else can load or connect. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' 'self' https://iamabood.github.io; worker-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://iamabood.github.io wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://public.cloud.shiftr.io https://public.cloud.shiftr.io; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>FreeCam Phone</title>
 <style>
@@ -56,7 +57,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.7';
+const PAGE_VERSION = '2026-11-29.8';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -256,10 +257,7 @@ function onVideoFrame(now, meta) {
     if (ws.bufferedAmount > 1000000) { forceKey = true; return; } // network congested: skip to a keyframe
   }
   lastFrame = now;
-  // Cover-crop into the output size (16:9 or 9:16, matching how the phone is held).
-  const cw = canvas.width, ch = canvas.height, vw = v.videoWidth, vh = v.videoHeight;
-  const s = Math.max(cw / vw, ch / vh);
-  ctx.drawImage(v, (cw - vw * s) / 2, (ch - vh * s) / 2, vw * s, vh * s);
+  drawOutput(now);
   if (internet) {
     if (outTrack && outTrack.requestFrame) outTrack.requestFrame();
     sent++;
@@ -271,6 +269,109 @@ function onVideoFrame(now, meta) {
   f.close();
   forceKey = false;
   frameNo++;
+}
+
+// ---------------------------------------------------------------- effects
+// Background blur and auto-framing, with MediaPipe Tasks Vision (Apache-2.0; see mp/NOTICE.txt).
+// The files sit next to this page on GitHub Pages; the Wi-Fi page (served by the PC) loads
+// them from there too. They load the first time the PC turns an effect on.
+const MP = internet ? new URL('mp/', location.href).href : 'https://iamabood.github.io/FreeCam-Phone/mp/';
+const fx = { blur: false, framing: false, seg: null, face: null, loading: null, box: null, lastFace: 0, crop: null, img: null };
+const maskCanvas = document.createElement('canvas'), mctx = maskCanvas.getContext('2d');
+const person = document.createElement('canvas'), pctx = person.getContext('2d');
+const tiny = document.createElement('canvas'), tctx = tiny.getContext('2d');
+
+function loadFx() {
+  if (fx.loading) return fx.loading;
+  fx.loading = (async () => {
+    const vision = await import(MP + 'vision_bundle.js');
+    const files = { wasmLoaderPath: MP + 'vision_wasm_internal.js', wasmBinaryPath: MP + 'vision_wasm_internal.wasm' };
+    // The phone's graphics chip if it can, else its processor.
+    const make = async (Task, model, extra) => {
+      for (const delegate of ['GPU', 'CPU']) {
+        try {
+          return await Task.createFromOptions(files, { baseOptions: { modelAssetPath: MP + model, delegate }, runningMode: 'VIDEO', ...extra });
+        } catch (e) { if (delegate === 'CPU') throw e; }
+      }
+    };
+    fx.seg = await make(vision.ImageSegmenter, 'selfie_segmenter.tflite', { outputCategoryMask: false, outputConfidenceMasks: true });
+    fx.face = await make(vision.FaceDetector, 'blaze_face_short_range.tflite', {});
+  })().catch(e => {
+    fx.loading = null;
+    $('err').textContent = 'Effects could not start: ' + (e.message || e);
+    $('err').hidden = false;
+  });
+  return fx.loading;
+}
+
+// Draws the camera into the output canvas: cover-cropped (or following your face), with
+// the background blurred when asked.
+function drawOutput(now) {
+  const cw = canvas.width, ch = canvas.height, vw = v.videoWidth, vh = v.videoHeight;
+  // The part of the camera image to show: the centred cover-crop...
+  let sw = Math.min(vw, vh * cw / ch), sh = sw * ch / cw, sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+  // ...or, with auto-framing, a window that eases towards your face.
+  if (fx.framing && fx.face) {
+    if (now - fx.lastFace > 150) {
+      fx.lastFace = now;
+      try { const d = fx.face.detectForVideo(v, now).detections[0]; fx.box = d ? d.boundingBox : null; } catch (e) {}
+    }
+    let t = { x: sx, y: sy, w: sw, h: sh };
+    if (fx.box) {
+      const b = fx.box;
+      const h = Math.min(sh, Math.max(b.height / 0.38, sh / 2)); // face ≈ 38% of the height, at most 2× zoom
+      const w = h * cw / ch;
+      const x = b.originX + b.width / 2 - w / 2, y = b.originY + b.height * 0.45 - h * 0.42;
+      t = { x: Math.max(0, Math.min(vw - w, x)), y: Math.max(0, Math.min(vh - h, y)), w, h };
+    }
+    const c = fx.crop || t, k = 0.08; // a little closer each frame: smooth, no jumps
+    fx.crop = { x: c.x + (t.x - c.x) * k, y: c.y + (t.y - c.y) * k, w: c.w + (t.w - c.w) * k, h: c.h + (t.h - c.h) * k };
+    ({ x: sx, y: sy, w: sw, h: sh } = fx.crop);
+  } else {
+    fx.crop = null;
+  }
+  if (!(fx.blur && fx.seg)) {
+    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, cw, ch);
+    return;
+  }
+  // Background: a real blur where the browser has one (drawn a bit oversize so the edges
+  // don't darken); elsewhere shrink and stretch back up, which works on every phone.
+  if (typeof ctx.filter === 'string') {
+    const r = Math.round(cw / 70), pad = r * 2;
+    ctx.filter = `blur(${r}px)`;
+    ctx.drawImage(v, sx, sy, sw, sh, -pad, -pad, cw + 2 * pad, ch + 2 * pad);
+    ctx.filter = 'none';
+  } else {
+    tiny.width = Math.max(8, cw >> 3); tiny.height = Math.max(8, ch >> 3);
+    tctx.drawImage(v, sx, sy, sw, sh, 0, 0, tiny.width, tiny.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(tiny, 0, 0, cw, ch);
+  }
+  // You: the sharp image, kept only where the segmentation model sees a person.
+  try {
+    fx.seg.segmentForVideo(v, now, res => {
+      const m = res.confidenceMasks && res.confidenceMasks[0];
+      if (!m) return;
+      const f = m.getAsFloat32Array();
+      if (maskCanvas.width !== m.width || maskCanvas.height !== m.height || !fx.img) {
+        maskCanvas.width = m.width; maskCanvas.height = m.height;
+        fx.img = mctx.createImageData(m.width, m.height);
+      }
+      const px = fx.img.data;
+      for (let i = 0; i < f.length; i++) px[i * 4 + 3] = f[i] * 255;
+      mctx.putImageData(fx.img, 0, 0);
+    });
+  } catch (e) {}
+  if (person.width !== cw || person.height !== ch) { person.width = cw; person.height = ch; }
+  pctx.globalCompositeOperation = 'copy';
+  pctx.drawImage(v, sx, sy, sw, sh, 0, 0, cw, ch);
+  if (maskCanvas.width) {
+    const mx = maskCanvas.width / vw, my = maskCanvas.height / vh;
+    pctx.globalCompositeOperation = 'destination-in';
+    pctx.drawImage(maskCanvas, sx * mx, sy * my, sw * mx, sh * my, 0, 0, cw, ch);
+  }
+  pctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(person, 0, 0);
 }
 
 function onChunk(chunk) {
@@ -299,6 +400,11 @@ async function control(d) {
       }
       case 7: await track.applyConstraints({ advanced: [{ zoom: d.getFloat32(1, true) }] }); break;
       case 8: mic.on = d.getUint8(1) !== 0; break;
+      case 10: // effects (blur, auto-framing); the engine loads the first time one is on
+        fx.blur = d.getUint8(1) !== 0;
+        fx.framing = d.getUint8(2) !== 0;
+        if (fx.blur || fx.framing) loadFx();
+        break;
       case 9: forceKey = true; break; // over WebRTC the PC asks the video track itself
       // Focus and mic aren't reliably exposed to web pages.
     }

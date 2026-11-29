@@ -128,6 +128,29 @@ impl Shared {
         self.repaint();
     }
 
+    /// Blur/auto-framing run on the phone page; only browsers know this control
+    /// (older phone apps would reject it).
+    pub fn send_effects(&self) {
+        if lock(&self.state).browser.is_none() {
+            return;
+        }
+        let s = lock(&self.settings).clone();
+        self.send(Control::Effects {
+            blur: s.blur,
+            framing: s.framing,
+        });
+    }
+
+    pub fn toggle_blur(&self) {
+        {
+            let mut s = lock(&self.settings);
+            s.blur = !s.blur;
+            s.save();
+        }
+        self.send_effects();
+        self.repaint();
+    }
+
     pub fn set_zoom(&self, z: f32) {
         lock(&self.state).zoom = z;
         self.send(Control::Zoom(z));
@@ -158,6 +181,8 @@ impl Shared {
             if lock(&self.settings).mirror {
                 f.mirror();
             }
+            let filter = lock(&self.settings).filter;
+            filter.apply(&mut f);
         }
         let f = Arc::new(f);
         lock(&self.outputs).send(&f);
@@ -385,6 +410,9 @@ fn read_loop(shared: &Arc<Shared>, s: &mut TcpStream, via: &str) -> Result<()> {
                 st.connected = Some(connected);
                 st.status = status;
                 drop(st);
+                if via.is_empty() {
+                    shared.send_effects(); // phone browsers start with the saved blur/framing
+                }
                 shared.repaint();
             }
             Packet::VideoConfig {

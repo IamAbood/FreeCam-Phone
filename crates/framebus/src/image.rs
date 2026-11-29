@@ -70,6 +70,52 @@ impl Frame {
         }
     }
 
+    /// Colour grading: luma through `y_lut`; chroma scaled by `sat` around grey,
+    /// then shifted by (`du`, `dv`) (+du = bluer, +dv = redder).
+    pub fn grade(&mut self, y_lut: &[u8; 256], sat: f32, du: f32, dv: f32) {
+        let wh = self.width * self.height;
+        let (y, uv) = self.data.split_at_mut(wh);
+        for p in y {
+            *p = y_lut[*p as usize];
+        }
+        let shift = |v: u8, d: f32| (128.0 + (v as f32 - 128.0) * sat + d).clamp(0.0, 255.0) as u8;
+        for p in uv.as_chunks_mut::<2>().0 {
+            p[0] = shift(p[0], du);
+            p[1] = shift(p[1], dv);
+        }
+    }
+
+    /// Skin smoothing: luma blended half-and-half with a 3x3 box blur of itself.
+    pub fn soften(&mut self) {
+        let (w, h) = (self.width, self.height);
+        if w < 3 || h < 3 {
+            return;
+        }
+        let src = self.data[..w * h].to_vec();
+        let mut row = vec![0u16; w]; // horizontal 3-tap sums of the current row
+        let mut sums = vec![vec![0u16; w]; 3];
+        let hsum = |y: usize, out: &mut [u16]| {
+            let r = &src[y * w..(y + 1) * w];
+            out[0] = r[0] as u16 * 2 + r[1] as u16;
+            for x in 1..w - 1 {
+                out[x] = r[x - 1] as u16 + r[x] as u16 + r[x + 1] as u16;
+            }
+            out[w - 1] = r[w - 2] as u16 + r[w - 1] as u16 * 2;
+        };
+        for y in 0..h {
+            for (k, dy) in [-1isize, 0, 1].into_iter().enumerate() {
+                let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                hsum(yy, &mut row);
+                sums[k].copy_from_slice(&row);
+            }
+            for x in 0..w {
+                let blur = (sums[0][x] + sums[1][x] + sums[2][x]) / 9;
+                let o = y * w + x;
+                self.data[o] = ((src[o] as u16 + blur) / 2) as u8;
+            }
+        }
+    }
+
     pub fn rotate180(&mut self) {
         let wh = self.width * self.height;
         self.data[..wh].reverse();
@@ -240,6 +286,29 @@ mod tests {
         f.to_bgr24(&mut bgr);
         assert_eq!(bgr[0], 255);
         assert_eq!(bgr[4 * 3], 0);
+    }
+
+    #[test]
+    fn grade_and_soften() {
+        let mut f = Frame::new(4, 4);
+        f.data[..16].copy_from_slice(&[
+            10, 200, 10, 200, 200, 10, 200, 10, 10, 200, 10, 200, 200, 10, 200, 10,
+        ]);
+        f.data[16..].copy_from_slice(&[100, 150, 100, 150, 100, 150, 100, 150]);
+        let before = f.data.clone();
+        let identity: [u8; 256] = std::array::from_fn(|i| i as u8);
+        f.grade(&identity, 1.0, 0.0, 0.0);
+        assert_eq!(f.data, before);
+        f.grade(&identity, 0.0, 0.0, 0.0); // black and white
+        assert!(f.data[16..].iter().all(|&c| c == 128));
+        f.soften(); // a checkerboard (range 10..200) gets pulled towards its average
+        let (lo, hi) = f.data[..16]
+            .iter()
+            .fold((255, 0), |(l, h), &y| (l.min(y), h.max(y)));
+        assert!(hi - lo < 120, "range {lo}..{hi}");
+        let mut flat = Frame::new(5, 5);
+        flat.soften();
+        assert!(flat.data[..25].iter().all(|&y| y == 16));
     }
 
     #[test]

@@ -57,6 +57,12 @@ pub enum Control {
     Zoom(f32),
     Mic(bool),
     RequestKeyframe,
+    /// Phone-browser effects (added in 0.8; only sent to browser sessions, since
+    /// older phone apps reject unknown controls).
+    Effects {
+        blur: bool,
+        framing: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +197,9 @@ impl Packet {
                 }
                 Control::Mic(on) => p.extend_from_slice(&[8, *on as u8]),
                 Control::RequestKeyframe => p.push(9),
+                Control::Effects { blur, framing } => {
+                    p.extend_from_slice(&[10, *blur as u8, *framing as u8])
+                }
             },
             Packet::Stats(s) => {
                 p.extend_from_slice(&s.fps.to_le_bytes());
@@ -260,6 +269,10 @@ impl Packet {
                 7 => Control::Zoom(r.f32()?),
                 8 => Control::Mic(r.u8()? != 0),
                 9 => Control::RequestKeyframe,
+                10 => Control::Effects {
+                    blur: r.u8()? != 0,
+                    framing: r.u8()? != 0,
+                },
                 t => return Err(Error::UnknownControl(t)),
             }),
             7 => Packet::Stats(Stats {
@@ -418,6 +431,10 @@ mod tests {
             Control::Zoom(2.5),
             Control::Mic(false),
             Control::RequestKeyframe,
+            Control::Effects {
+                blur: true,
+                framing: false,
+            },
         ] {
             v.push(Packet::Control(c));
         }

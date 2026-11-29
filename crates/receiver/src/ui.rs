@@ -2,7 +2,7 @@
 //! until a phone connects, then the live screen (video, floating controls, cards).
 
 use crate::conn::{lock, Approval, Shared, State};
-use crate::settings::{Backend, Settings};
+use crate::settings::{Backend, Filter, Settings};
 use crate::{autostart, vcam};
 use eframe::egui::{
     self, pos2, vec2, Align, Color32, CornerRadius, Frame, Layout, Rect, RichText, Sense, Stroke,
@@ -734,6 +734,51 @@ impl App {
             if segmented(ui, &mut fps, &[(30u8, "30 fps"), (60, "60 fps")], PURPLE) {
                 sh.send(Control::Fps(fps));
                 self.save(|s| s.fps = fps);
+            }
+        });
+        card(ui, |ui| {
+            ui.label(RichText::new("Effects").strong());
+            let s = lock(&sh.settings).clone();
+            let browser = st.browser.is_some();
+            ui.add_enabled_ui(browser, |ui| {
+                let (mut blur, mut framing) = (s.blur, s.framing);
+                let b = ui
+                    .checkbox(&mut blur, "Background blur")
+                    .on_hover_text("Ctrl+Alt+B");
+                let f = ui
+                    .checkbox(&mut framing, "Auto-framing")
+                    .on_hover_text("Keeps your face centred and zooms in a little as you move");
+                if b.changed() || f.changed() {
+                    self.save(|s| (s.blur, s.framing) = (blur, framing));
+                    sh.send_effects();
+                }
+            });
+            if !browser {
+                ui.label(muted("Blur and auto-framing work with the phone browser.").small());
+            }
+            ui.label(muted("Filter").small());
+            let mut filter = s.filter;
+            let w = (ui.available_width() - 2.0 * 6.0) / 3.0;
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (f, name) in Filter::ALL {
+                    let on = filter == f;
+                    let text = RichText::new(name).small().strong().color(if on {
+                        Color32::WHITE
+                    } else {
+                        MUTED
+                    });
+                    let b = egui::Button::new(text)
+                        .fill(if on { PURPLE } else { RAISED })
+                        .corner_radius(9)
+                        .min_size(vec2(w, 30.0));
+                    if ui.add(b).clicked() {
+                        filter = f;
+                    }
+                }
+            });
+            if filter != s.filter {
+                self.save(|s| s.filter = filter);
             }
         });
         card(ui, |ui| {
