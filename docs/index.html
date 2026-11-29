@@ -20,13 +20,18 @@
   #dim { position: fixed; inset: 0; background: #000; z-index: 9; display: flex; align-items: center; justify-content: center; color: #555; font-size: 14px; text-align: center; padding: 24px; }
   #dim[hidden] { display: none; }
   button { font: inherit; padding: 10px 18px; border: 0; border-radius: 8px; background: #1e6ee6; color: #fff; }
+  #remote { display: flex; gap: 8px; padding: 0 16px 4px; }
+  #remote[hidden] { display: none; }
+  #remote button { flex: 1; padding: 14px 8px; background: #2b2d3d; font-weight: 600; }
+  #remote button.on { background: #ffc93c; color: #12131a; }
 </style>
 </head>
 <body>
 <video id="v" playsinline muted autoplay></video>
 <div id="dim" hidden>Streaming to your PC.<br>The screen is dark to save battery. Tap to show the camera.</div>
-<div id="glow" hidden>Screen light is on. Turn it off from your PC.</div>
+<div id="glow" hidden>Screen light is on. Tap to turn it off.</div>
 <div id="err" hidden></div>
+<div id="remote" hidden><button id="rPause">Pause</button><button id="rSwitch">Switch camera</button><button id="rLight">Light</button></div>
 <div id="bar"><span id="status">Starting camera…</span><button id="go" hidden>Start camera</button></div>
 <script>
 // Speaks the FreeCam Phone wire protocol ([u8 type][u32 len LE][payload]) to the PC app.
@@ -60,7 +65,7 @@ const askHint = `If your PC asks, allow "${label}".`;
 
 // GitHub Pages lets browsers keep this page for 10 minutes. If a newer one is up,
 // load it (once per tab, so a slow-to-update server can't cause a reload loop).
-const PAGE_VERSION = '2026-11-29.11';
+const PAGE_VERSION = '2026-11-30.1';
 const once = () => { try { return !sessionStorage.getItem('freecam-fresh') && (sessionStorage.setItem('freecam-fresh', '1'), true); } catch (e) { return false; } };
 if (internet && once()) {
   fetch(location.pathname + '?fresh=' + Date.now(), { cache: 'no-store' })
@@ -108,12 +113,19 @@ function sendAudio(body) {
 // ---------------------------------------------------------------- microphone
 // 48 kHz 16-bit mono PCM, the same as the phone app sends. Asked for once at start;
 // if the phone says no, the camera still works.
-const mic = { on: true, ctx: null };
+const mic = { on: true, ctx: null, node: null, src: null, stream: null, ns: true };
+// (Re)opens the microphone with the current noise-suppression choice.
+async function micSource() {
+  const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: mic.ns, autoGainControl: true, channelCount: 1 } });
+  if (mic.src) mic.src.disconnect();
+  if (mic.stream) mic.stream.getTracks().forEach(t => t.stop());
+  mic.stream = s;
+  mic.src = mic.ctx.createMediaStreamSource(s);
+  mic.src.connect(mic.node);
+}
 async function startMic() {
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     const ac = new AudioContext({ sampleRate: 48000 });
-    const src = ac.createMediaStreamSource(s);
     // ScriptProcessor needs no extra script file (the page allows none), and it runs everywhere.
     const node = ac.createScriptProcessor(1024, 1, 1);
     const step = ac.sampleRate / 48000; // phones that ignore the 48 kHz request: resample
@@ -125,13 +137,33 @@ async function startMic() {
       for (let i = 0; i < n; i++) d.setInt16(8 + i * 2, Math.max(-1, Math.min(1, f[Math.floor(i * step)])) * 32767, true);
       sendAudio(b);
     };
-    src.connect(node);
     node.connect(ac.destination); // outputs silence; it only runs while connected
-    mic.ctx = ac;
+    mic.ctx = ac; mic.node = node;
+    await micSource();
     ac.resume().catch(() => {});
     document.addEventListener('click', () => ac.resume().catch(() => {}));
   } catch (e) {}
 }
+
+// ---------------------------------------------------------------- remote buttons
+// Pause, switch camera and light, right on the phone. Pause lives on the PC (it shows
+// "Be right back" to your call), so the page asks and the PC answers with the new state.
+let paused = false;
+const ctl = bytes => send(6, new Uint8Array(bytes));
+function showRemote() {
+  $('remote').hidden = !ready();
+  $('rPause').textContent = paused ? 'Paused · Resume' : 'Pause';
+  $('rPause').classList.toggle('on', paused);
+  $('rLight').classList.toggle('on', light);
+}
+$('glow').onclick = () => $('rLight').onclick(); // the white screen covers the buttons
+$('rPause').onclick = () => ctl([12, paused ? 0 : 1]);
+$('rSwitch').onclick = () => { controls = controls.then(() => control(new DataView(new Uint8Array([1]).buffer))); };
+$('rLight').onclick = () => {
+  light = !light;
+  ctl([4, light ? 1 : 0]); // so the PC's light button matches
+  applyLight(); showRemote();
+};
 
 // ---------------------------------------------------------------- light
 // The PC's flashlight button: the real flashlight on the back camera; on the front
@@ -366,7 +398,7 @@ function drawOutput(now) {
   }
   // Background: a picture, or a real blur where the browser has one (drawn a bit oversize
   // so the edges don't darken); elsewhere shrink and stretch back up, which works on every phone.
-  if (fx.bg >= 2 && fx.bg <= 6) {
+  if ((fx.bg >= 2 && fx.bg <= 6) || (fx.bg === 7 && fx.picture)) {
     paintBackground(fx.bg, cw, ch);
     ctx.drawImage(bgCanvas, 0, 0);
   } else if (typeof ctx.filter === 'string') {
@@ -431,9 +463,14 @@ function paintBackground(n, w, h) {
     3: linear(w, h, ['#1d1540', '#4b2fa8', '#8b6cff']),               // Purple
     4: linear(0, h, ['#ffb46b', '#ff6a7f', '#5a2f8f']),               // Sunset
     5: linear(0, h, ['#0e1226', '#1b1f3d']),                           // Lights (dots below)
-    6: '#00b140',                                                      // Green screen, for OBS keying
+    6: '#00b140',
+    7: '#000',                                                      // Green screen, for OBS keying
   }[n];
   bctx.fillRect(0, 0, w, h);
+  if (n === 7 && fx.picture) { // your picture, scaled to cover
+    const p = fx.picture, s = Math.max(w / p.width, h / p.height);
+    bctx.drawImage(p, (w - p.width * s) / 2, (h - p.height * s) / 2, p.width * s, p.height * s);
+  }
   if (n === 5) { // out-of-focus lights; a fixed seed so they don't jump on resize
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -461,7 +498,7 @@ async function control(d) {
       case 1: facing = facing === 'user' ? 'environment' : 'user'; await startCamera(); await applyLight(); forceKey = true; break;
       case 2: { const h = d.getUint16(1, true); if (h !== height) { height = h; await startCamera(); await makeEncoder(); } break; }
       case 3: { const f = d.getUint8(1); if (f !== fps) { fps = f; await startCamera(); await makeEncoder(); } break; }
-      case 4: light = d.getUint8(1) !== 0; await applyLight(); break;
+      case 4: light = d.getUint8(1) !== 0; await applyLight(); showRemote(); break;
       case 6: { // brighten/darken the picture (browsers can't dim the flashlight itself)
         const ec = track.getCapabilities().exposureCompensation;
         if (ec && ec.step > 0) {
@@ -478,6 +515,23 @@ async function control(d) {
         if (fx.bg || fx.framing) loadFx();
         break;
       case 9: forceKey = true; break; // over WebRTC the PC asks the video track itself
+      case 11: { // a piece of your own background picture
+        const offset = d.getUint32(1, true), total = d.getUint32(5, true);
+        const part = new Uint8Array(d.buffer, d.byteOffset + 9, d.byteLength - 9);
+        if (offset === 0) fx.parts = total <= 8 * 1024 * 1024 ? { buf: new Uint8Array(total), got: 0 } : null;
+        if (!fx.parts || offset + part.length > fx.parts.buf.length) break;
+        fx.parts.buf.set(part, offset);
+        fx.parts.got += part.length;
+        if (fx.parts.got >= fx.parts.buf.length) {
+          const blob = new Blob([fx.parts.buf]);
+          fx.parts = null;
+          fx.picture = await createImageBitmap(blob);
+          bgKey = '';
+        }
+        break;
+      }
+      case 12: paused = d.getUint8(1) !== 0; showRemote(); break;
+      case 13: { const ns = d.getUint8(1) !== 0; if (ns !== mic.ns) { mic.ns = ns; if (mic.ctx) await micSource(); } break; }
       // Focus and mic aren't reliably exposed to web pages.
     }
   } catch (e) {}
@@ -788,6 +842,7 @@ async function start() {
   startMic();
   if (internet) connectRtc(); else connect();
   setInterval(sendStats, 1000);
+  setInterval(showRemote, 1000);
   setInterval(checkPerf, 2000);
   idle();
 }

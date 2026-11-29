@@ -210,6 +210,9 @@ fn control_string(c: &Control) -> String {
             background,
             framing,
         } => format!("fx:{background}:{}", *framing as u8),
+        Control::BackgroundPart { .. } => "bg".into(),
+        Control::Pause(on) => format!("pause:{}", *on as u8),
+        Control::NoiseSuppression(on) => format!("ns:{}", *on as u8),
     }
 }
 

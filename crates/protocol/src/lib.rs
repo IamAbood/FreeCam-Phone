@@ -65,6 +65,18 @@ pub enum Control {
         background: u8,
         framing: bool,
     },
+    /// PC → phone browser: a piece of the custom background picture (the image file's
+    /// bytes, JPEG/PNG/...); the page decodes it once offset + data reaches total.
+    BackgroundPart {
+        offset: u32,
+        total: u32,
+        data: Vec<u8>,
+    },
+    /// Privacy pause ("Be right back"). Both ways: the PC tells the page, and the
+    /// page's Pause button asks the PC.
+    Pause(bool),
+    /// PC → phone browser: the browser's microphone noise suppression.
+    NoiseSuppression(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +215,18 @@ impl Packet {
                     background,
                     framing,
                 } => p.extend_from_slice(&[10, *background, *framing as u8]),
+                Control::BackgroundPart {
+                    offset,
+                    total,
+                    data,
+                } => {
+                    p.push(11);
+                    p.extend_from_slice(&offset.to_le_bytes());
+                    p.extend_from_slice(&total.to_le_bytes());
+                    p.extend_from_slice(data);
+                }
+                Control::Pause(on) => p.extend_from_slice(&[12, *on as u8]),
+                Control::NoiseSuppression(on) => p.extend_from_slice(&[13, *on as u8]),
             },
             Packet::Stats(s) => {
                 p.extend_from_slice(&s.fps.to_le_bytes());
@@ -276,6 +300,13 @@ impl Packet {
                     background: r.u8()?,
                     framing: r.u8()? != 0,
                 },
+                11 => Control::BackgroundPart {
+                    offset: r.u32()?,
+                    total: r.u32()?,
+                    data: r.rest().to_vec(),
+                },
+                12 => Control::Pause(r.u8()? != 0),
+                13 => Control::NoiseSuppression(r.u8()? != 0),
                 t => return Err(Error::UnknownControl(t)),
             }),
             7 => Packet::Stats(Stats {
@@ -438,6 +469,13 @@ mod tests {
                 background: 4,
                 framing: false,
             },
+            Control::BackgroundPart {
+                offset: 16,
+                total: 20,
+                data: vec![1, 2, 3, 4],
+            },
+            Control::Pause(true),
+            Control::NoiseSuppression(false),
         ] {
             v.push(Packet::Control(c));
         }

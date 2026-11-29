@@ -68,6 +68,16 @@ pub struct State {
     /// Camera state the UI and hotkeys both change (mirrored to the phone).
     pub torch: bool,
     pub zoom: f32,
+    /// The custom background picture went to this browser session already.
+    pub bg_sent: bool,
+    /// Why the last picture couldn't be used.
+    pub bg_note: Option<String>,
+    /// Phone microphone level (0..1, peak with a fall-off) and when audio last came.
+    pub mic_level: f32,
+    pub mic_at: Option<Instant>,
+    /// Connection doctor results (doctor.rs); None until run.
+    pub doctor: Option<Vec<crate::doctor::Check>>,
+    pub doctor_running: bool,
 }
 
 pub struct Shared {
@@ -114,10 +124,65 @@ impl Shared {
 
     /// Shared by the UI buttons and the hotkeys.
     pub fn toggle_pause(&self) {
-        let mut st = lock(&self.state);
-        st.paused = !st.paused;
-        drop(st);
+        let on = !lock(&self.state).paused;
+        self.set_pause(on);
+    }
+
+    /// Also tells a phone browser, so its Pause button shows the same.
+    pub fn set_pause(&self, on: bool) {
+        let browser = {
+            let mut st = lock(&self.state);
+            st.paused = on;
+            st.browser.is_some()
+        };
+        if browser {
+            self.send(Control::Pause(on));
+        }
         self.repaint();
+    }
+
+    /// Everything a phone browser should know when it connects.
+    fn browser_hello(&self) {
+        let paused = {
+            let mut st = lock(&self.state);
+            st.bg_sent = false;
+            st.paused
+        };
+        self.send_effects();
+        let ns = lock(&self.settings).noise_suppression;
+        self.send(Control::NoiseSuppression(ns));
+        self.send(Control::Pause(paused));
+    }
+
+    /// Copies a picture into the settings folder and makes it the background.
+    pub fn set_background_image(&self, path: &std::path::Path) -> std::result::Result<(), String> {
+        use crate::settings::{background_path, CUSTOM_BG, MAX_BG_BYTES};
+        let data = std::fs::read(path).map_err(|e| format!("Couldn't read that file ({e})."))?;
+        if data.len() > MAX_BG_BYTES {
+            return Err("That picture is over 6 MB. Pick a smaller one.".into());
+        }
+        let image = data.starts_with(&[0xFF, 0xD8, 0xFF])
+            || data.starts_with(b"\x89PNG")
+            || data.starts_with(b"GIF8")
+            || data.starts_with(b"BM")
+            || (data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP");
+        if !image {
+            return Err("That isn't a JPEG, PNG, WebP, GIF or BMP picture.".into());
+        }
+        let dest = background_path().ok_or("Couldn't find the settings folder.")?;
+        if let Some(dir) = dest.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&dest, &data).map_err(|e| format!("Couldn't save the picture ({e})."))?;
+        lock(&self.state).bg_sent = false;
+        {
+            let mut s = lock(&self.settings);
+            s.background = CUSTOM_BG;
+            s.save();
+        }
+        self.send_effects();
+        self.repaint();
+        Ok(())
     }
 
     pub fn toggle_torch(&self) {
@@ -137,6 +202,24 @@ impl Shared {
             return;
         }
         let s = lock(&self.settings).clone();
+        // The picture goes first (once per session), so it's there when the page switches to it.
+        let send_picture = s.background == crate::settings::CUSTOM_BG
+            && !std::mem::replace(&mut lock(&self.state).bg_sent, true);
+        if send_picture {
+            if let Some(data) =
+                crate::settings::background_path().and_then(|p| std::fs::read(p).ok())
+            {
+                const PART: usize = 16 * 1024;
+                let total = data.len() as u32;
+                for (i, c) in data.chunks(PART).enumerate() {
+                    self.send(Control::BackgroundPart {
+                        offset: (i * PART) as u32,
+                        total,
+                        data: c.to_vec(),
+                    });
+                }
+            }
+        }
         self.send(Control::Effects {
             background: s.background,
             framing: s.framing,
@@ -446,7 +529,7 @@ fn read_loop(shared: &Arc<Shared>, s: &mut TcpStream, via: &str) -> Result<()> {
                 st.status = status;
                 drop(st);
                 if via.is_empty() {
-                    shared.send_effects(); // phone browsers start with the saved blur/framing
+                    shared.browser_hello(); // saved background, framing, pause, noise suppression
                 }
                 shared.repaint();
             }
@@ -505,7 +588,28 @@ fn read_loop(shared: &Arc<Shared>, s: &mut TcpStream, via: &str) -> Result<()> {
                     fps_t = Instant::now();
                 }
             }
-            Packet::AudioFrame { data, .. } => lock(&shared.audio).push(&data),
+            Packet::AudioFrame { data, .. } => {
+                let peak = data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+                    .max()
+                    .unwrap_or(0) as f32
+                    / 32768.0;
+                {
+                    let mut st = lock(&shared.state);
+                    st.mic_level = peak.max(st.mic_level * 0.85);
+                    st.mic_at = Some(Instant::now());
+                }
+                lock(&shared.audio).push(&data);
+            }
+            // The phone browser's own buttons (Pause, Light).
+            Packet::Control(Control::Pause(on)) => shared.set_pause(on),
+            Packet::Control(Control::Torch(on)) => {
+                lock(&shared.state).torch = on;
+                shared.repaint();
+            }
             Packet::Stats(st) => {
                 front = st.facing == 1;
                 lock(&shared.state).stats = Some(st);

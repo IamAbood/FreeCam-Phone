@@ -42,12 +42,14 @@ pub struct Settings {
     /// BACKGROUNDS: none, blur or a picture), auto-framing.
     pub background: u8,
     pub framing: bool,
+    /// The phone browser's microphone noise suppression.
+    pub noise_suppression: bool,
     /// Saved looks, "1".."3" (Ctrl+Alt+F1..F3).
     pub presets: std::collections::BTreeMap<String, Preset>,
 }
 
 /// What the phone page puts behind you; the index is what goes over the wire.
-pub const BACKGROUNDS: [&str; 7] = [
+pub const BACKGROUNDS: [&str; 8] = [
     "None",
     "Blur",
     "Dark",
@@ -55,7 +57,17 @@ pub const BACKGROUNDS: [&str; 7] = [
     "Sunset",
     "Lights",
     "Green screen",
+    "Your picture",
 ];
+/// BACKGROUNDS index of the user's own picture (background_path()).
+pub const CUSTOM_BG: u8 = 7;
+/// Largest background picture we send to the phone.
+pub const MAX_BG_BYTES: usize = 6 * 1024 * 1024;
+
+/// %APPDATA%\FreeCamPhone\background.img: a copy of the chosen picture.
+pub fn background_path() -> Option<PathBuf> {
+    Some(dir()?.join("background.img"))
+}
 
 /// A saved look: what "Use" puts back.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -132,6 +144,7 @@ impl Default for Settings {
             filter: Filter::None,
             background: 0,
             framing: false,
+            noise_suppression: true,
             presets: Default::default(),
         }
     }

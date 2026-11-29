@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use protocol::Control;
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -162,6 +163,17 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
+/// Opens the Windows picture picker on its own thread and makes the choice the background.
+fn choose_picture(sh: Arc<Shared>) {
+    std::thread::spawn(move || {
+        if let Some(path) = crate::pick::picture() {
+            let note = sh.set_background_image(&path).err();
+            lock(&sh.state).bg_note = note;
+            sh.repaint();
+        }
+    });
+}
+
 /// A grid of small pill buttons, three to a row, one of them selected. True when it changed.
 fn chips<'a, T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -169,7 +181,7 @@ fn chips<'a, T: PartialEq + Copy>(
     options: impl IntoIterator<Item = (T, &'a str)>,
 ) -> bool {
     let mut changed = false;
-    let w = (ui.available_width() - 2.0 * 6.0) / 3.0;
+    let w = ((ui.available_width() - 2.0 * 6.0) / 3.0).floor() - 1.0; // rounding must not wrap a row
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         ui.horizontal_wrapped(|ui| {
@@ -512,7 +524,7 @@ impl App {
         });
     }
 
-    fn start_status(&self, ui: &mut egui::Ui, st: &State) {
+    fn start_status(&mut self, ui: &mut egui::Ui, st: &State) {
         let (problem, text, hint) = if self.internet {
             match (&st.remote_error, st.remote_ready) {
                 (Some(e), _) => (true, e.clone(), ""),
@@ -543,6 +555,10 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     if problem {
                         ui.label(RichText::new(text).color(Color32::from_rgb(0xff, 0xb3, 0x8a)));
+                        if ui.link("Check connection").clicked() {
+                            crate::doctor::spawn(self.shared.clone());
+                            self.show_settings = true;
+                        }
                     } else {
                         for c in [PURPLE, PINK, YELLOW] {
                             let (r, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
@@ -705,6 +721,13 @@ impl App {
 
     fn side_cards(&mut self, ui: &mut egui::Ui, st: &State) {
         let sh = self.shared.clone();
+        let dropped = ui
+            .ctx()
+            .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            let note = sh.set_background_image(&path).err();
+            lock(&sh.state).bg_note = note;
+        }
         let stats = st.stats.clone();
         let (ev_min, ev_max, zmax) = stats
             .as_ref()
@@ -804,10 +827,27 @@ impl App {
                 ui.label(muted("Background (Ctrl+Alt+B blurs)").small());
                 let mut bg = s.background as usize;
                 let names = crate::settings::BACKGROUNDS.iter().copied().enumerate();
-                if chips(ui, &mut bg, names) || f.changed() {
+                let custom = crate::settings::CUSTOM_BG as usize;
+                let have_picture = crate::settings::background_path().is_some_and(|p| p.exists());
+                let picked = chips(ui, &mut bg, names);
+                if picked && bg == custom && !have_picture {
+                    choose_picture(sh.clone()); // nothing saved yet: ask for one first
+                } else if picked || f.changed() {
                     self.save(|s| (s.background, s.framing) = (bg as u8, framing));
                     sh.send_effects();
                 }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Choose picture…")
+                        .on_hover_text("Or drop a picture onto this window")
+                        .clicked()
+                    {
+                        choose_picture(sh.clone());
+                    }
+                    if let Some(note) = &st.bg_note {
+                        ui.label(RichText::new(note).small().color(YELLOW));
+                    }
+                });
             });
             if !browser {
                 ui.label(
@@ -832,7 +872,7 @@ impl App {
                 let p = presets.get(&n.to_string());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(ui.available_width() - 132.0);
+                        ui.set_width(ui.available_width() - 150.0); // room for Use + Save
                         ui.label(RichText::new(format!("Preset {n}")).strong());
                         let what = p.map_or("Empty".to_string(), |p| {
                             let filter = Filter::ALL
@@ -881,6 +921,37 @@ impl App {
         card(ui, |ui| {
             if ui.checkbox(&mut self.mic, "Phone microphone").changed() {
                 sh.send(Control::Mic(self.mic));
+            }
+            // Level meter: shows the phone is actually sending sound.
+            let live = st
+                .mic_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+            let level = if live {
+                st.mic_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+            ui.painter().rect_filled(r, 4.0, RAISED);
+            let mut fill = r;
+            fill.set_width(r.width() * level.sqrt()); // sqrt: quiet speech still shows
+            let colour = if level > 0.9 { PINK } else { GREEN };
+            ui.painter().rect_filled(fill, 4.0, colour);
+            if live {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+            } else if self.mic {
+                ui.label(muted("No sound from the phone yet.").small());
+            }
+            if st.browser.is_some() {
+                let mut ns = lock(&sh.settings).noise_suppression;
+                if ui
+                    .checkbox(&mut ns, "Noise suppression")
+                    .on_hover_text("The phone's browser filters out fans, typing and street noise")
+                    .changed()
+                {
+                    self.save(|s| s.noise_suppression = ns);
+                    sh.send(Control::NoiseSuppression(ns));
+                }
             }
             let to = lock(&sh.settings).audio_device.clone();
             ui.label(
@@ -1003,6 +1074,42 @@ impl App {
                         ui.selectable_value(&mut s.audio_device, d.clone(), d);
                     }
                 });
+        });
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Connection doctor").strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if st.doctor_running {
+                        "Checking…"
+                    } else {
+                        "Check"
+                    };
+                    if ui
+                        .add_enabled(!st.doctor_running, egui::Button::new(label))
+                        .clicked()
+                    {
+                        crate::doctor::spawn(self.shared.clone());
+                    }
+                });
+            });
+            match &st.doctor {
+                None => {
+                    ui.label(muted("Phone can't connect? This checks the network, firewall, internet servers, camera and microphone.").small());
+                }
+                Some(checks) => {
+                    for c in checks {
+                        ui.horizontal_top(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
+                            let colour = if c.ok { GREEN } else { YELLOW };
+                            ui.painter().circle_filled(r.center(), 4.5, colour);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(c.title).strong());
+                                ui.label(muted(&c.detail).small());
+                            });
+                        });
+                    }
+                }
+            }
         });
         card(ui, |ui| {
             ui.label(RichText::new("Shortcuts (work in any app)").strong());

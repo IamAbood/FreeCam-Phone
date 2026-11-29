@@ -439,7 +439,7 @@ fn has_idr(b: &[u8]) -> bool {
 }
 
 /// Our public address as STUN servers see this socket (RFC 5389 Binding request).
-fn stun(sock: &UdpSocket) -> Option<SocketAddr> {
+pub(crate) fn stun(sock: &UdpSocket) -> Option<SocketAddr> {
     const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
     let txid = random::<12>().ok()?;
     let req = [&[0x00, 0x01, 0x00, 0x00][..], &COOKIE, &txid].concat();

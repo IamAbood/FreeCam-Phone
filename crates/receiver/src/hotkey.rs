@@ -21,7 +21,7 @@ pub const KEYS: &[(&str, u32, &str)] = &[
     ("1", 0x31, "Zoom 1×"),
     ("2", 0x32, "Zoom 2×"),
     ("3", 0x33, "Zoom 3×"),
-    ("B", 0x42, "Background blur on/off (phone browser)"),
+    ("B", 0x42, "Background blur on/off"),
     ("F1", 0x70, "Preset 1"),
     ("F2", 0x71, "Preset 2"),
     ("F3", 0x72, "Preset 3"),
